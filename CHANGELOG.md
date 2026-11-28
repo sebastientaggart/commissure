@@ -7,6 +7,11 @@ Changes to Commissure core that a solution author may need to act on. A solution
 - **Added:** a new capability a solution may want to adopt, such as a helper graduated to `commissure/patterns/` that replaces code in a recipe.
 - History before 0.3.0 is in git.
 
+## Unreleased
+
+- **Upgrading:** A new solution's `README.md` now has a "Back up" section: copy-paste commands to back up `workspace/state.db` (with the `sqlite3` binary, or with Python's `sqlite3` through `uv run python` where there is none), check a backup (`PRAGMA integrity_check` and the verdict count), and restore one. In an existing solution, copy the section from the `README.md` of a scratch `uvx commissure@latest new /tmp/scratch-readme` into its `README.md`, between Run and Layout. This corrects 0.4.0, whose "Added" entry promised the same section in `docs/user-guide.md` and pointed at `commissure/scaffold/template/docs/user-guide.md`: 0.4.0 also stopped writing that file, and that path no longer exists.
+- **Added:** `docs/guide.md` "Keeping Verdicts" is now its own section (4; "Working with Coding Agents", "Releasing a Solution", and "Optional Tools" are now 5 to 7), with the `uv run python` backup for machines without `sqlite3`, the backup check, and when it is safe to copy `blobs/`. The pipeline steps and "Reviewing Results" point to it. Run `uv run commissure agent-kit` to get it.
+
 ## 0.4.1
 
 - **Upgrading:** Correction to the 0.4.0 move: don't run `uv run ruff check --fix .` over `recipe/` in a solution whose workspace you want to keep. Ruff now sorts `commissure` as a third-party import, and reordering a recipe file's imports changes its bytes, which changes the fingerprint of every stage that imports it: the next run recomputes them all, and verdicts on the old snapshot stop counting until they are recorded again. Keep the old order instead, in `pyproject.toml`: `[tool.ruff.lint.isort]` `known-first-party = ["commissure"]`. If `--fix` already ran, restore `recipe/*.py` from git before the next run.

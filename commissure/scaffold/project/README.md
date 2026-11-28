@@ -30,6 +30,30 @@ uv run commissure run --step <stage> --json
 uv run commissure serve
 ```
 
+## Back up
+
+Review verdicts, recorded in `/review` or with `commissure review`, are the one thing here that can't be rebuilt. Everything else comes back from `intake/` and `recipe/`; verdicts live only in `workspace/state.db`. Back it up after every review session with SQLite's own copy, which is safe while a run or review is writing:
+
+```sh
+sqlite3 workspace/state.db ".backup '/path/to/backups/state-$(date +%F).db'"
+
+# Without the sqlite3 binary (Windows, slim Linux images), the same copy through uv:
+uv run python -c "import sqlite3,sys; d=sqlite3.connect(sys.argv[2]); sqlite3.connect(sys.argv[1]).backup(d); d.close()" workspace/state.db "/path/to/backups/state-$(date +%F).db"
+```
+
+In PowerShell, write `$(Get-Date -Format yyyy-MM-dd)` for `$(date +%F)`. Check a backup before relying on it: it should print `ok` and the verdict count the live database has.
+
+```sh
+sqlite3 /path/to/backups/state-<date>.db "PRAGMA integrity_check; SELECT count(*) FROM verdicts;"
+uv run python -c "import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); print(c.execute('PRAGMA integrity_check').fetchone()[0], c.execute('SELECT count(*) FROM verdicts').fetchone()[0])" /path/to/backups/state-<date>.db
+```
+
+Never copy a live `state.db` with `cp` or a file-sync tool: committed changes can still sit in `state.db-wal`, and a copy without it is behind or corrupt. Point Time Machine, restic, or rsync at the backup files instead.
+
+To restore, stop `run` and `serve`, move `workspace/state.db`, `state.db-wal`, and `state.db-shm` aside, and copy the backup in as `workspace/state.db`.
+
+More (a full workspace backup, continuous copies, a text record of verdicts in git): `.agents/commissure/docs/guide.md`, "Keeping Verdicts".
+
 ## Layout
 
 ```text

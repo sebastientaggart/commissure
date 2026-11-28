@@ -1,6 +1,6 @@
 # Operator & Recipe Guide
 
-This guide covers how to start a solution, write a recipe, run the CLI workflow, inspect and review results, and release a solution.
+This guide covers how to start a solution, write a recipe, run the CLI workflow, inspect and review results, keep the verdicts reviewers record, and release a solution.
 
 ---
 
@@ -183,6 +183,8 @@ Deterministic exit codes apply across all commands:
 # 0. Start a new solution
 uvx commissure new <dir> --json
 cd <dir> && uv sync
+#    Verdicts recorded later exist only in workspace/state.db: plan their backup now
+#    (section 4, "Keeping Verdicts").
 
 # 1. Stateless structural reconnaissance on raw files (requires no workspace)
 uv run commissure probe intake/<batch> --json
@@ -255,7 +257,7 @@ Hits return locator, parser, page, and character offsets. Stages can also call `
 Because a parser's version includes a hash of its source code and library versions, upgrading core or editing a parser causes the next `commissure run --step parse` to store new `extracted_text` rows beside the old ones. To clear superseded `text` and `structure` bodies that are not referenced by any `evidence` row while preserving `parser_version`, `text_hash`, drift classification, and stage staleness:
 
 ```sh
-# 1. Back up workspace/state.db first (see "Keeping Verdicts" below)
+# 1. Back up workspace/state.db first (section 4, "Keeping Verdicts")
 # 2. Preview rows and bytes that would be cleared, by parser
 uv run commissure prune --dry-run --json
 
@@ -285,7 +287,7 @@ An entity endpoint must name an entity in the same envelope; provenance (`item_v
 When the graph is about which authorities are still in effect (instruments that supersede, stay, vacate, or amend each other), use `commissure.patterns.currency` rather than writing the rules again: `resolve_currency` (the latest dated action decides, an undated one never overrides a dated one, a same-day tie goes to the most final verb and is flagged `same_day_actions`, a freshness stamp never outranks an action), `supersession_date`, `merge_claims` (one edge per source, kind, and target, never without evidence), `lineage` and `deciding_actors` (a citation already dead at issuance, dead only after, or undetermined when a date is unknown; never for a document that is itself a deciding actor; with the freshness-stamp trap only where it can mislead), and `graph_rows` (the same graph as `EntitySpec` / `EdgeSpec` rows with provenance). The recipe keeps its own identities, payload schemas, and domain exemptions. `commissure.patterns.legibility(item.structure)` gives an item's page, OCR-page, and unreadable-page counts and mean OCR confidence without reading the structure format directly.
 
 ### Reviewing Results (`commissure review` & `commissure serve`)
-Measures empirical accuracy on stage checks and parse page checks (`parse:unreadable_pages`, `parse:ocr_pages`):
+Measures empirical accuracy on stage checks and parse page checks (`parse:unreadable_pages`, `parse:ocr_pages`). Samples and verdicts are human answers that exist only in `workspace/state.db`; back it up after every review session (section 4, "Keeping Verdicts"):
 
 ```sh
 # List declared checks and their current population sizes
@@ -312,30 +314,6 @@ uv run commissure serve --port 8000
 ```
 
 Opening `/review` in the browser provides the full sampling and grading workflow side-by-side with the sandboxed original document opened at the cited page and character span.
-
-### Keeping Verdicts
-
-Verdicts are the one original in a workspace. Everything else is rebuilt from `intake/` and the recipe, but samples and verdicts are human answers, and they live only in `workspace/state.db`. A rebuilt workspace starts with an empty verdict log. Commissure does not back them up, for the same reason it does not schedule runs: backups belong to the system owner's tools.
-
-**Back up `state.db` with SQLite's own backup.** It produces a consistent copy even while `run` or `review` is writing:
-
-```sh
-sqlite3 workspace/state.db ".backup '/path/to/backups/state-$(date +%F).db'"
-# or, compacted (refuses to overwrite an existing file):
-sqlite3 workspace/state.db "VACUUM INTO '/path/to/backups/state-$(date +%F).db'"
-```
-
-Never copy a live `state.db` with `cp` or a file-sync tool: committed changes can still sit in `state.db-wal`, and a copy without it is behind or corrupt. Point file-level backup tools (Time Machine, restic, rsync) at the `.backup` output, not at the live database, or use a SQLite replicator such as Litestream for continuous copies. `state.db` alone keeps every verdict; for a full restore without re-ingesting, back up the whole workspace the same way (`blobs/` holds the ingested bytes the review page shows).
-
-To restore, stop `run` and `serve`, move the old `state.db`, `state.db-wal`, and `state.db-shm` aside, and copy the backup in as `workspace/state.db`. A leftover `-wal` file beside a restored database can corrupt it.
-
-**Keep a text record in git (optional).** The verdict log is small even when `state.db` is gigabytes, and a dump of it is a readable, diffable record of who judged what:
-
-```sh
-sqlite3 workspace/state.db ".dump review_samples review_instances verdicts" > review/verdicts.sql
-```
-
-The tables are append-only and dump in row order, so each commit's diff is exactly the new samples and verdicts. It contains reviewer names and notes, and a solution's repository is its release, so commit it only where the client may see them. It is a record, not a restore path: its rows refer to this workspace's outcome ids and `item:<id>` subject keys, which a rebuilt workspace assigns differently, and it carries no append-only triggers. Never load it into another workspace; restore from a database backup.
 
 ### Testing a Recipe (`commissure.testing`)
 
@@ -364,13 +342,48 @@ For module-scoped pipelines (`tmp_path_factory`), construct `Pipeline(tmp / "wor
 
 ---
 
-## 4. Working with Coding Agents
+## 4. Keeping Verdicts
+
+Verdicts are the one original in a workspace. Everything else is rebuilt from `intake/` and the recipe, but samples and verdicts are human answers, and they live only in `workspace/state.db`. A rebuilt workspace starts with an empty verdict log. Commissure does not back them up, for the same reason it does not schedule runs: backups belong to the system owner's tools.
+
+**Back up `state.db` with SQLite's own backup.** It produces a consistent copy even while `run` or `review` is writing:
+
+```sh
+sqlite3 workspace/state.db ".backup '/path/to/backups/state-$(date +%F).db'"
+# or, compacted (refuses to overwrite an existing file):
+sqlite3 workspace/state.db "VACUUM INTO '/path/to/backups/state-$(date +%F).db'"
+# or, without the sqlite3 binary (Windows, slim Linux images), Python's own sqlite3 through uv:
+uv run python -c "import sqlite3,sys; d=sqlite3.connect(sys.argv[2]); sqlite3.connect(sys.argv[1]).backup(d); d.close()" workspace/state.db "/path/to/backups/state-$(date +%F).db"
+```
+
+In PowerShell, write `$(Get-Date -Format yyyy-MM-dd)` for `$(date +%F)`. Close the destination as the Python line does: an unclosed one leaves `-wal` and `-shm` files beside the copy. Check each backup before relying on it; it should print `ok` and the live database's verdict count:
+
+```sh
+sqlite3 /path/to/backups/state-<date>.db "PRAGMA integrity_check; SELECT count(*) FROM verdicts;"
+uv run python -c "import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); print(c.execute('PRAGMA integrity_check').fetchone()[0], c.execute('SELECT count(*) FROM verdicts').fetchone()[0])" /path/to/backups/state-<date>.db
+```
+
+Never copy a live `state.db` with `cp` or a file-sync tool: committed changes can still sit in `state.db-wal`, and a copy without it is behind or corrupt. Point file-level backup tools (Time Machine, restic, rsync) at the `.backup` output, not at the live database, or use a SQLite replicator such as Litestream for continuous copies. `state.db` alone keeps every verdict; for a full restore without re-ingesting, copy `blobs/` with any file tool after the `state.db` backup (it holds the ingested bytes the review page shows; blobs are content-addressed, written under a temporary name, and never rewritten, so every blob the backup references is already in place).
+
+To restore, stop `run` and `serve`, move the old `state.db`, `state.db-wal`, and `state.db-shm` aside, and copy the backup in as `workspace/state.db`. A leftover `-wal` file beside a restored database can corrupt it.
+
+**Keep a text record in git (optional).** The verdict log is small even when `state.db` is gigabytes, and a dump of it is a readable, diffable record of who judged what:
+
+```sh
+sqlite3 workspace/state.db ".dump review_samples review_instances verdicts" > review/verdicts.sql
+```
+
+The tables are append-only and dump in row order, so each commit's diff is exactly the new samples and verdicts. It contains reviewer names and notes, and a solution's repository is its release, so commit it only where the client may see them. It is a record, not a restore path: its rows refer to this workspace's outcome ids and `item:<id>` subject keys, which a rebuilt workspace assigns differently, and it carries no append-only triggers. Never load it into another workspace; restore from a database backup.
+
+---
+
+## 5. Working with Coding Agents
 
 See [`solutions.md`](solutions.md) for the step-by-step solution lifecycle (`commissure new`, `investigate-solution`, `build-recipe-stage`, upgrading core, releasing), operator vs. agent responsibilities, `recipe/tools/` fetchers, `intake/` curation, and roles.
 
 ---
 
-## 5. Releasing a Solution
+## 6. Releasing a Solution
 
 A solution's repository at a tag is its release: the client clones it (or receives `git archive` of the tag) and runs `uv sync`, then the commands in its `README.md`. `uv.lock` pins the exact `commissure` version, installed from PyPI.
 
@@ -384,7 +397,7 @@ git commit -am "Release 0.2.0" && git tag v0.2.0
 
 ---
 
-## 6. Optional Tools: Tesseract (OCR), `docx` Extra & Git LFS
+## 7. Optional Tools: Tesseract (OCR), `docx` Extra & Git LFS
 
 ### Pinning Tesseract for OCR
 The `ocr` parser drives a locally installed Tesseract binary (Apache-2.0). Install and pin it so routine OS upgrades do not silently change the `ocr` parser version and mark existing OCR workspaces stale:

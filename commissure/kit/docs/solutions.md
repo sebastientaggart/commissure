@@ -22,7 +22,7 @@ A solution is a project of its own: a git repository with a `pyproject.toml` tha
    - **Operator:** Reviews the diff (`uv.lock`, `.agents/commissure/`, the recipe changes) and commits.
 6. **Release**
    - **Agent:** Proposes the `version` bump in `pyproject.toml` and the client-facing `CHANGELOG.md` entry, and runs `uv run pytest`.
-   - **Operator:** Commits, tags `v<version>`, and pushes or hands the client the repository at that tag (`guide.md`, Section 5).
+   - **Operator:** Commits, tags `v<version>`, and pushes or hands the client the repository at that tag (`guide.md`, "Releasing a Solution").
 
 A core bug or a missing core feature is never patched in the solution's `.venv/`: the agent stops and drafts an upstream request ([`AGENTS.md`](../AGENTS.md), Boundaries). A contributor with a core checkout can try an unreleased core change against a solution without touching its lock: `uv run --with-editable ../commissure pytest` from the solution.
 

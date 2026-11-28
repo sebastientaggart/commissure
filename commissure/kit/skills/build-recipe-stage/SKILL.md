@@ -104,9 +104,9 @@ models in `schema.py` until a split is clearly needed.
    verbatim.
 7. **Document**: short comment at any non-obvious choice, guarded by a test. Refresh
    measured counts in Acceptance gate only (thresholds stay operator-approved). Update the
-   solution `README.md` stage list when commands change. Leave the `version` and
-   `CHANGELOG.md` to a release (`docs/solutions.md`, Release). Raise a wrong-seeming rule with the
-   operator—do not work around it.
+   solution `README.md` stage list when commands change, keeping its "Back up" section.
+   Leave the `version` and `CHANGELOG.md` to a release (`docs/solutions.md`, Release).
+   Raise a wrong-seeming rule with the operator—do not work around it.
 
 ## HTML deliverables
 
