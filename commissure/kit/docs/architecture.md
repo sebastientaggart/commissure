@@ -26,7 +26,6 @@ The unit of input in core is an **Item**—a PDF, DOCX, XLSX workbook, CSV, JSON
 - **`(source, locator)` → `item_version`:** Each ingested file or object is mapped to append-only `item_version` rows recording `bytes_hash`, `size_bytes`, `role`, `run_id`, explicit `predecessor`, and `tombstone` on removal. Folder sources under the workspace's parent folder (the solution folder in the standard layout) are stored in `sources.uri` as POSIX paths relative to that folder (`intake/<batch>`) so moving or renaming a solution folder preserves source identity; folder sources outside it are stored as absolute paths. Stored URIs resolve to absolute paths on read (`Item.source.uri`, `inspect`, `review`, `serve`), `commissure sources relocate <old> <new>` rewrites moved or external folder source paths in place without changing source IDs, and `commissure sources retire <source-id>` tombstones a duplicate or obsolete source's current items and sets `sources.retired_at` (refusing if any outcome in its downstream lineage has review instances) so retired rows never collide with active sources.
 - **`(item_version, parser, parser_version)` → `extracted_text`:** Parsed text and structural metadata (`blocks`, `tables`, `metadata`) are stored per parser and computed parser version, and indexed in SQLite FTS5 for phrase and boolean search without a model call. `commissure prune` clears the `text` and `structure` bodies (and FTS5 postings) of superseded rows not referenced by `evidence`, keeping the row and `text_hash` so foreign keys, drift classification, and `input_stale` remain unchanged.
 - **Drift classification:** `text_hash` is compared only under the same parser and `parser_version`. If a file's `bytes_hash` changes (for example, a PDF title property is touched) while its `text_hash` under the same parser stays identical, ingest/parse classifies the change as `metadata_only` rather than content drift. Upgrading a parser writes new `extracted_text` rows without misattributing the difference to the upstream source.
-- **Generic graph tables (`entities` and `edges`):** Core owns the table shapes and item-level provenance; recipes own domain meaning and emit `EntitySpec` / `EdgeSpec` beside a payload in `RecordEnvelope`. Core (`commissure/graph.py`) checks provenance and endpoints and keys every row to its outcome, so `current_entities` and `current_edges` follow `current_outcomes` snapshot rules.
 
 ---
 
@@ -112,7 +111,20 @@ A stage declares review questions over its payload fields via `Check(pattern, qu
 
 ---
 
-## 7. Package and Solution Layout
+## 7. The Graph: Entities & Edges
+
+Evidence says where one result came from; the graph says how results connect: which comments raise which topic, which document cites which authority, which rule superseded which. Stages emit graph rows beside their payload, and core keeps them in two generic tables (`entities`, `edges`, in `commissure/graph.py`).
+
+- **Core owns shape and provenance; recipes own meaning:** A recipe returns `EntitySpec` / `EdgeSpec` rows in its `RecordEnvelope` and decides what each `kind` means. An entity is named by `(kind, key)`, a stable natural key within its kind. An edge runs between entities or items, or to a `target_unresolved` reference kept as its raw text. Core never interprets a kind.
+- **Checked like evidence:** An edge's entity endpoint must name an entity in the same envelope, and every row's provenance (`item_version_ids`) must name item versions the subject owns: an item stage defaults to its own, and a group or run stage must name at least one member on every row. Any mistake fails the run, because it is a recipe bug, not bad data.
+- **Snapshots, not accumulation:** Every row is keyed to the outcome that carries it, so `current_entities` and `current_edges` follow `current_outcomes`: a rerun supersedes the old rows, a stale outcome shows as stale, and an earlier run's graph stays in the archive. Rows from different outcomes join on `(kind, key)`.
+- **Provenance, not proof:** A graph row names the files it came from, not the words. An edge's `evidence` field is free text core does not check, and review samples payload fields, not graph rows. So a link a reader relies on also lives in the stage's payload with its `Evidence`, where core checks the span and a `Check` puts it in front of a reviewer; the graph row mirrors it for querying. Evidence and review remain what makes a result credible; the graph makes the checked results navigable.
+- **Read paths:** `ctx.entities(...)` / `ctx.edges(...)` in a downstream stage (main thread), `view.entities(...)`, `view.edges(...)`, and `view.search(...)` in an `INTERFACE` render or action, and `commissure inspect`, which summarizes the current graph per stage and kind with unresolved and stale counts.
+- **Worked example, `commissure.patterns.currency`:** The pattern graduated from recipes that track which authorities are still in effect. `merge_claims` turns relationship claims read from files into one edge per `(source, kind, target)` and refuses an edge with no quote; the merged edges go into the recipe's own payload schema with their `Evidence`, which core checks and review samples; and `graph_rows` projects the same identities and links to core rows with provenance. `resolve_currency` and `lineage` then answer "in effect since when?" and "was this citation already dead when made?" from that graph. `guide.md` ("Entities and Edges") shows the code; the example solution emits a small graph of its own (comments `about` topics).
+
+---
+
+## 8. Package and Solution Layout
 
 ```text
 commissure/            Core substrate (storage, probe, parsers, runner, llm, evidence, review, serve, cli, api.py)

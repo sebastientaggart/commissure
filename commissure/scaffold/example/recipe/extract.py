@@ -2,11 +2,24 @@
 
 Deterministic on purpose: a fixed phrase list (AGENTS.md, Domain rules) beats a model
 for a form this regular, and every result is a span core checks against the text.
+
+Each topic is also a graph row: a `topic` entity and an `about` edge from the comment to
+it, so `commissure inspect` and the interface can ask which comments raise what. The proof
+stays in the payload: the edge says where the link came from, the `Mention` it mirrors
+carries the checked span a reviewer grades.
 """
 
 import re
 
-from commissure.api import Diagnostic, Evidence, Item, RecordEnvelope, RunContext
+from commissure.api import (
+    Diagnostic,
+    EdgeSpec,
+    EntitySpec,
+    Evidence,
+    Item,
+    RecordEnvelope,
+    RunContext,
+)
 
 from .schema import Comment, Mention
 
@@ -25,7 +38,18 @@ TOPICS = {
 }
 
 
-def extract(ctx: RunContext, item: Item) -> Comment | RecordEnvelope[Comment]:
+def _graph(item: Item, topics: list[Mention]) -> dict[str, list]:
+    """One `topic` entity and one `about` edge per topic the comment raises."""
+    return {
+        "entities": [EntitySpec(kind="topic", key=m.topic) for m in topics],
+        "edges": [
+            EdgeSpec(kind="about", source_item_key=item.key, target_entity_key=("topic", m.topic))
+            for m in topics
+        ],
+    }
+
+
+def extract(ctx: RunContext, item: Item) -> RecordEnvelope[Comment]:
     text = item.text or ""
     header = text.find(HEADER)
     if header < 0:
@@ -54,13 +78,15 @@ def extract(ctx: RunContext, item: Item) -> Comment | RecordEnvelope[Comment]:
     for position, matches in found.items():
         if matches:
             first = matches[0]
-            return Comment(
+            comment = Comment(
                 position=position,
                 position_evidence=Evidence.span(item, *first.span(), kind="position_phrase"),
                 topics=topics,
             )
+            return RecordEnvelope.valid(comment, **_graph(item, topics))
     return RecordEnvelope.warning(
         Comment(position=None, position_evidence=None, topics=topics),
         "no_position_phrase",
         Diagnostic(code="no_position_phrase", message="No support or oppose phrase."),
+        **_graph(item, topics),
     )

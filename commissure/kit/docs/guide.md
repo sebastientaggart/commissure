@@ -286,6 +286,62 @@ An entity endpoint must name an entity in the same envelope; provenance (`item_v
 
 When the graph is about which authorities are still in effect (instruments that supersede, stay, vacate, or amend each other), use `commissure.patterns.currency` rather than writing the rules again: `resolve_currency` (the latest dated action decides, an undated one never overrides a dated one, a same-day tie goes to the most final verb and is flagged `same_day_actions`, a freshness stamp never outranks an action), `supersession_date`, `merge_claims` (one edge per source, kind, and target, never without evidence), `lineage` and `deciding_actors` (a citation already dead at issuance, dead only after, or undetermined when a date is unknown; never for a document that is itself a deciding actor; with the freshness-stamp trap only where it can mislead), and `graph_rows` (the same graph as `EntitySpec` / `EdgeSpec` rows with provenance). The recipe keeps its own identities, payload schemas, and domain exemptions. `commissure.patterns.legibility(item.structure)` gives an item's page, OCR-page, and unreadable-page counts and mean OCR confidence without reading the structure format directly.
 
+Graph rows carry provenance, not proof: core checks which files a row came from, not its words, and an `EdgeSpec`'s `evidence` is unchecked free text. Keep every link a reader relies on in the payload too, with its `Evidence`, so core checks the span and a `Check` can sample it; the graph row mirrors it for `inspect`, `ctx.edges`, and the interface. The example solution does this at item level: each topic is a `Mention` with checked evidence in the payload and an `about` edge in the graph.
+
+A run stage that merges claims across files with `currency` follows the same shape. The `Evidence` here is copied unchanged from upstream records, which core accepts:
+
+```python
+from datetime import date
+
+from commissure.api import Check, Evidence, Group, RecordEnvelope, RunContext, Stage
+from commissure.patterns.currency import Claim, Link, Node, graph_rows, merge_claims
+from pydantic import BaseModel, ConfigDict
+
+
+class Edge(BaseModel):  # the recipe's own edge schema: MergedEdge.fields() fills it
+    model_config = ConfigDict(extra="forbid")
+    source_key: str
+    source_files: list[str]
+    kind: str
+    target_kind: str
+    target_key: str
+    effective_date: date | None
+    found_by: str
+    evidence: list[Evidence]  # checked by core, sampled by review
+
+
+class Links(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    edges: list[Edge]
+
+
+def links(ctx: RunContext, group: Group) -> RecordEnvelope[Links]:
+    items = {i.locator: i for i in group.items}
+    claims = [  # one per action an upstream stage read, with the quote it rests on
+        Claim(a.source, a.verb, "rule", a.target, (i.locator,), "text", a.evidence, a.date)
+        for i in group.items
+        for a in i.upstream["actions"].actions
+    ]
+    merged = merge_claims(claims, found_by_rank={"text": 0, "metadata": 1})
+    nodes = ...  # Node(key, kind, files) per identity; kind=None for a one-file document
+    rows = [Link(e.kind, e.source_key, e.target_key, True, tuple(e.source_files)) for e in merged]
+    entities, edges = graph_rows(nodes, rows, items)
+    payload = Links(edges=[Edge(**e.fields()) for e in merged])
+    return RecordEnvelope.valid(payload, entities=entities, edges=edges)
+
+
+Stage(
+    "links",
+    links,
+    schema=Links,
+    subject="run",
+    needs=("actions",),
+    checks=(Check("/edges/*/evidence/*", "Does this passage state the recorded action?"),),
+)
+```
+
+`resolve_currency` and `lineage` then read the merged edges to decide which rules are in effect and whether a citation was already dead when made.
+
 ### Reviewing Results (`commissure review` & `commissure serve`)
 Measures empirical accuracy on stage checks and parse page checks (`parse:unreadable_pages`, `parse:ocr_pages`). Samples and verdicts are human answers that exist only in `workspace/state.db`; back it up after every review session (section 4, "Keeping Verdicts"):
 
