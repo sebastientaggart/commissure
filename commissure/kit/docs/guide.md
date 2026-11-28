@@ -315,6 +315,8 @@ uv run commissure serve --port 8000
 
 Opening `/review` in the browser provides the full sampling and grading workflow side-by-side with the sandboxed original document opened at the cited page and character span.
 
+`serve` binds `127.0.0.1` by default and has no login: reviewer names are whatever people type. Any other `--host` exposes the interface, its actions, and `/review` to everyone who can reach that address. Sharing a solution is the host's job (`AGENTS.md` Section 3): put a proxy with authentication in front, and give each solution its own origin (host or port), never a path prefix, because core's pages use root-relative URLs.
+
 ### Testing a Recipe (`commissure.testing`)
 
 Commissure registers a `pytest` plugin (`commissure.testing`) that provides the `commissure_run` fixture (an instance of `commissure.testing.Pipeline` bound to `tmp_path / "workspace"` and the solution's `recipe/`). Use it instead of wrapping `CliRunner` or querying `current_outcomes` / `current_records` in raw SQL:

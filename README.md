@@ -30,6 +30,7 @@ Versioned rules ([`commissure/kit/AGENTS.md`](commissure/kit/AGENTS.md)) and wor
 ## When not to use it
 
 - **Not a hosted cloud service:** Runs where you install it; unattended runs use the OS scheduler.
+- **Not a multi-user server:** `commissure serve` is one solution for one person on their own machine, with no login. Sharing it across people or solutions is your own infrastructure's job.
 - **Not unsupervised AI:** Produces cited evidence for people to judge rather than making policy decisions on its own.
 - **Not a no-code builder:** Building a new solution requires a developer with an agent; running an existing solution does not.
 

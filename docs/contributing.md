@@ -37,6 +37,7 @@ brew install tesseract && brew pin tesseract   # optional: needed for tests/test
 
 - **Core vs. solution boundary:** `commissure/` and `tests/` never contain a client, office, solution name, corpus name, or machine path ([`AGENTS.md` Section 1](../AGENTS.md); `tests/test_repository.py` checks paths and credentials).
 - **Rule of Two:** Keep new helpers inside a solution's `recipe/` on first use and graduate them to `commissure/patterns/` only when a second recipe needs them ([`commissure/kit/AGENTS.md` Section 3](../commissure/kit/AGENTS.md)).
+- **One solution per process:** `commissure serve` mounts one recipe `INTERFACE` and `/review/*` for one workspace. Multi-solution serving, path-prefix mounts, reverse proxies, authentication, and multi-tenant review are non-goals; clients configure shared hosting themselves ([`commissure/kit/AGENTS.md` Section 3](../commissure/kit/AGENTS.md)).
 
 ## How a change reaches `dev`
 

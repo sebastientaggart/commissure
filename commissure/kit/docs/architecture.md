@@ -108,7 +108,7 @@ A stage declares review questions over its payload fields via `Check(pattern, qu
 - **Seeded random sampling:** Only seeded random samples (`commissure review sample --check <id> --n <N>`) from a complete, non-stale stage snapshot count toward an error rate. Ad-hoc spot checks (`review spot`) are recorded and reported, never rated.
 - **Error rates & confidence intervals:** Each sample's error rate is `wrong / (correct + wrong)`, always reported alongside `n` and its Wilson 95% confidence interval.
 - **Publishing rates into deliverables:** A stage with `reads_review=True` includes the plan-time review snapshot in its `input_fp` and reads formatted summary rows via `ctx.review_report()`. Recording a new verdict marks that deliverable stage `input_stale`.
-- **Browser review interface (`/review`):** Mounted automatically beside any recipe `INTERFACE` under `commissure serve`, displaying the check question, highlighted span in context, and the original ingested blob under `Content-Security-Policy: sandbox` (PDFs, raster images, plain text, and script-free collapsible `<details>` JSON trees inline; active formats like HTML/SVG forced to download).
+- **Browser review interface (`/review`):** Mounted automatically beside any recipe `INTERFACE` under `commissure serve`, displaying the check question, highlighted span in context, and the original ingested blob under `Content-Security-Policy: sandbox` (PDFs, raster images, plain text, and script-free collapsible `<details>` JSON trees inline; active formats like HTML/SVG forced to download). It serves one workspace from one process with no login; multi-solution serving and shared or multi-user review are the host's infrastructure, never core (`AGENTS.md` Section 3).
 
 ---
 

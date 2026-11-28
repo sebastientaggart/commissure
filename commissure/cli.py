@@ -797,7 +797,10 @@ def serve(
     ] = None,
     host: Annotated[
         str,
-        typer.Option(help="Local address to bind."),
+        typer.Option(
+            help="Address to bind (default loopback; there is no login, so any other"
+            " address exposes the interface to that network)."
+        ),
     ] = "127.0.0.1",
     port: Annotated[
         int,
