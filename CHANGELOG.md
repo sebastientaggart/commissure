@@ -7,7 +7,7 @@ Changes to Commissure core that a solution author may need to act on. A solution
 - **Added:** a new capability a solution may want to adopt, such as a helper graduated to `commissure/patterns/` that replaces code in a recipe.
 - History before 0.3.0 is in git.
 
-## Unreleased
+## 0.4.2
 
 - **Added:** `AGENTS.md` Section 3 states the bar for a new name in `commissure.api` or `commissure.testing`: a second solution from a different engagement needs it (two recipes of one engagement are one consumer), or without it a recipe or test must import a core internal, or it is a type an existing export already returns, accepts, or raises. Patterns stay at the Rule of Two. An upstream request that adds to the surface says which bar it meets. Run `uv run commissure agent-kit` to get it.
 - **Added:** `commissure.testing` now declares `__all__` (`Cli`, `OutcomeRecord`, `Pipeline`, `RunReport`, `commissure_run`); nothing that was importable changes. `Pipeline.review("carry")` now passes the pipeline's reviewer and `Pipeline.review("report")` its recipe.
