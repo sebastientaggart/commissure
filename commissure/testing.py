@@ -36,8 +36,8 @@ from commissure.inspect import _stage_matches, open_readonly
 from commissure.recipes import Recipe, load_recipe
 from commissure.workspace import DB_NAME
 
-_REVIEW_WITH_RECIPE = frozenset({"checks", "sample", "next", "spot"})
-_REVIEW_WITH_REVIEWER = frozenset({"sample", "record"})
+_REVIEW_WITH_RECIPE = frozenset({"checks", "sample", "next", "spot", "report"})
+_REVIEW_WITH_REVIEWER = frozenset({"sample", "record", "carry"})
 
 
 class RunReport(dict[str, Any]):
