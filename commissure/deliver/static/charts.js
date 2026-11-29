@@ -54,7 +54,7 @@
     var styles = rootStyles();
     if (styles) {
       var rootFont =
-        styles.getPropertyValue("--pico-font-family").trim() || styles.fontFamily;
+        styles.getPropertyValue("--font-sans").trim() || styles.fontFamily;
       if (rootFont) {
         return rootFont;
       }

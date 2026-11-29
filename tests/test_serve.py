@@ -296,12 +296,23 @@ def test_get_uninitialized_workspace_is_readonly_and_offline(tmp_path):
         # Read-only GET must never create workspace/ or state.db.
         assert not ws_path.exists()
 
-        for asset in ("favicon.svg", "pico.min.css", "report.css", "htmx.min.js", "report.js"):
+        for asset in (
+            "favicon.svg",
+            "report.css",
+            "htmx.min.js",
+            "report.js",
+            "fonts/source-sans-3-latin-400.woff2",
+        ):
             a_status, a_headers, a_body = _http_request(f"{base_url}/static/{asset}")
             assert a_status == 200, asset
             assert len(a_body) > 0
             assert a_headers.get("cache-control") == "no-cache"
             assert a_headers.get("x-content-type-options") == "nosniff"
+        font_status, font_headers, _font_body = _http_request(
+            f"{base_url}/static/fonts/source-sans-3-latin-700.woff2"
+        )
+        assert font_status == 200
+        assert font_headers.get("content-type") == "font/woff2"
 
 
 def test_offline_gate_refuses_external_cdn_in_recipe_interface(tmp_path):

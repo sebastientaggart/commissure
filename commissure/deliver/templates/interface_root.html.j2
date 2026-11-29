@@ -163,7 +163,7 @@
                         <form method="post" action="/_pipeline/run" hx-post="/_pipeline/run" hx-target="#interface-root" hx-swap="outerHTML" hx-disabled-elt="find button">
                           <input type="hidden" name="csrf_token" value="{{ view.csrf_token }}">
                           <input type="hidden" name="step" value="{{ step.key }}">
-                          <button type="submit" class="{{ 'btn-compact' if step.recommended_next else 'outline secondary btn-compact' }}"{% if view.locked %} disabled{% endif %}>Run</button>
+                          <button type="submit" class="{{ 'btn-compact' if step.recommended_next else 'btn-secondary btn-compact' }}"{% if view.locked %} disabled{% endif %}>Run</button>
                           <span class="htmx-indicator run-busy-msg">Running...</span>
                         </form>
                         {% else %}

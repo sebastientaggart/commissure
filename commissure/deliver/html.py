@@ -3,15 +3,19 @@
 A recipe body template is a fragment starting at ``<h2>``. ``render_page`` wraps
 it in the shared sticky ``.app-header`` (title, optional info disclosure, and
 optional ``brand/header.html`` slot) and ``.app-footer`` (``brand/footer.html``
-or the default Commissure footer), plus Pico, first-party ``report.css`` and
-``report.js``, and optional ``brand/brand.css``. Header and footer are literal
-HTML, not Jinja templates. Other files in the brand directory are copied to
-``static/brand/`` when ``outputs_dir`` is set. Nested deliverables sharing a
-parent ``static/`` directory pass ``static_prefix="../static"``.
+or the default Commissure footer), plus first-party ``report.css`` and
+``report.js`` (Source Sans 3 included), and optional ``brand/brand.css``. Header
+and footer are literal HTML, not Jinja templates. Other files in the brand
+directory are copied to ``static/brand/`` when ``outputs_dir`` is set. Nested
+deliverables sharing a parent ``static/`` directory pass
+``static_prefix="../static"``.
 
-``table[data-sortable]`` sorts on a header click. ``input[data-filter]`` is a
-CSS selector for the table whose rows it filters. Both work from the file as
-opened, with no server. Without the script the table is still the full table.
+``table[data-sortable]`` sorts on a header click, filters from the toolbar
+``report.js`` adds (or from an existing ``input[data-filter]``), pages when it
+has more than 25 rows, and downloads the filtered rows as CSV. ``h2``–``h6`` in
+``main`` fold until the next heading of the same or higher rank. Both work from
+the file as opened, with no server. Without the script the page is still the
+full page and the table is still the full table.
 
 Pass ``scripts`` to copy an extra vendored file next to the page
 (``chart.umd.min.js``, ``cytoscape.min.js``). Passing ``chart.umd.min.js``
@@ -49,12 +53,17 @@ STATIC_DIR = _PACKAGE / "static"
 _SHELL = _PACKAGE / "templates" / "page.html.j2"
 
 # Always copied. Licenses travel only for the third-party files among them.
-_BASE_ASSETS = ("pico.min.css", "favicon.svg", "report.css", "report.js")
+_BASE_ASSETS = ("favicon.svg", "report.css", "report.js")
+_FONT_ASSETS = (
+    "fonts/source-sans-3-latin-400.woff2",
+    "fonts/source-sans-3-latin-700.woff2",
+)
 _LICENSE_PREFIX = {
-    "pico.min.css": "pico",
     "chart.umd.min.js": "chartjs",
     "cytoscape.min.js": "cytoscape",
     "htmx.min.js": "htmx",
+    "source-sans-3-latin-400.woff2": "source-sans-3",
+    "source-sans-3-latin-700.woff2": "source-sans-3",
 }
 _INLINE_BRAND = frozenset({"header.html", "footer.html"})
 
@@ -176,7 +185,11 @@ def _copy_assets(
     names = _BASE_ASSETS + scripts
     for name in names:
         shutil.copy2(STATIC_DIR / name, static / name)
-    _copy_licenses(static, names)
+    for name in _FONT_ASSETS:
+        dest = static / name
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(STATIC_DIR / name, dest)
+    _copy_licenses(static, names + tuple(Path(item).name for item in _FONT_ASSETS))
     if brand_dir is None:
         return
     brand_out = static / "brand"

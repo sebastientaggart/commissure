@@ -117,7 +117,7 @@ A deliverable is a `run` or `group` stage that writes under `ctx.outputs` and re
 record describing the files. It is not an interface.
 
 - Fragments only via `render_page` (`commissure.api`); never a custom `<!DOCTYPE html>`
-  shell or `pico.min.css` without `report.css`. Contract: `commissure/deliver/html.py`.
+  shell. Contract: `commissure/deliver/html.py`.
 - Read the header comment and `:root` tokens at the top of
   `commissure/deliver/static/report.css` first. Do not override core desktop typography or
   sticky header controls. Page-local `<style>` may add layout classes when no primitive

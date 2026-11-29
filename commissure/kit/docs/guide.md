@@ -119,7 +119,7 @@ STAGES = [
 
 ### HTML Deliverables & Charts (`render_page`)
 
-Deliverable stages render body fragments through `render_page` (`commissure/deliver/html.py`), which wraps them in the shared offline shell (`pico.min.css`, `report.css`, `report.js`, and optional `recipe/brand/brand.css`).
+Deliverable stages render body fragments through `render_page` (`commissure/deliver/html.py`), which wraps them in the shared offline shell (`report.css`, `report.js`, Source Sans 3, and optional `recipe/brand/brand.css`). `table[data-sortable]` gains a filter, a pager when the table is longer than 25 rows, and CSV download; `h2`–`h6` in the page fold until the next heading of the same or higher rank. Both need `report.js`, and without it the page is the full page.
 
 `report.css` provides `:root` chart tokens (overridable in `recipe/brand/brand.css`) and zero-JS HTML chart primitives so recipes never hard-code hex values or repurpose `--status-*` tokens as data series:
 

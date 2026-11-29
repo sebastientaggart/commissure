@@ -2,12 +2,7 @@
 {% if is_empty %}
 <p>No rows.</p>
 {% endif %}
-<div class="table-tools">
-  <label>Find in this table
-    <input type="search" data-filter="#records" placeholder="Filter rows">
-  </label>
-</div>
-<table id="records" data-sortable>
+<table id="records"{% if not is_empty %} data-sortable{% endif %}>
   <thead>
     <tr>
       {% for header in headers %}

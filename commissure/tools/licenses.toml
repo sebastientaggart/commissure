@@ -5,6 +5,8 @@
 # `commissure licenses` for the inventory. tests/test_licenses.py enforces this file.
 
 # Reviewers approve these without review. Adding an id is a policy decision.
+# OFL-1.1 is for vendored font files under static/fonts/ only. The gate refuses it on
+# any other file (approved 2026-11-29 for Source Sans 3).
 allowed = [
     "0BSD",
     "Apache-2.0",
@@ -14,6 +16,7 @@ allowed = [
     "MIT",
     "MIT-0",
     "MIT-CMU",
+    "OFL-1.1",
     "PSF-2.0",
 ]
 
@@ -105,11 +108,23 @@ sha256 = "081591ab735b2b6a3b31a3c60f8f3a3e2fee8c92939e0c7820ad1208571b6cd8"
 note = "Bundles Thenable, a Bezier generator, and Framer.js spring physics (all MIT, banners preserved)."
 
 [[vendored]]
-file = "pico.min.css"
-package = "@picocss/pico"
-version = "2.1.1"
-license = "MIT"
-license_file = "licenses/pico.LICENSE.md"
-source = "https://registry.npmjs.org/@picocss/pico/-/pico-2.1.1.tgz"
-source_sha256 = "4affbb56f49df6d5325610b06762156f1dcdbc6ef57cea5c136d7e8a00a8cd24"
-sha256 = "fbc9a63fc9fc9f72d12fd7fc9806e11fa9f77ae4f9cad146b27003a1119ba3db"
+file = "fonts/source-sans-3-latin-400.woff2"
+package = "source-sans-3"
+version = "5.3.1"
+license = "OFL-1.1"
+license_file = "licenses/source-sans-3.LICENSE.txt"
+source = "https://registry.npmjs.org/@fontsource/source-sans-3/-/source-sans-3-5.3.1.tgz"
+source_sha256 = "b598201d980b3512805bbea186aab8ef91590d59990e6a13c90e030b6ff37881"
+sha256 = "0f73f35e08cde0a2f10c109c6e01d71459d97e4099ecd9a50f1b6c0209e4de2b"
+note = "Latin regular, from @fontsource/source-sans-3 files/source-sans-3-latin-400-normal.woff2. Adobe Source Sans 3."
+
+[[vendored]]
+file = "fonts/source-sans-3-latin-700.woff2"
+package = "source-sans-3"
+version = "5.3.1"
+license = "OFL-1.1"
+license_file = "licenses/source-sans-3.LICENSE.txt"
+source = "https://registry.npmjs.org/@fontsource/source-sans-3/-/source-sans-3-5.3.1.tgz"
+source_sha256 = "b598201d980b3512805bbea186aab8ef91590d59990e6a13c90e030b6ff37881"
+sha256 = "ae35266f2ab0d5314ff9a04127931eb26c793e4f1269bb240046d4d2db4b7bb1"
+note = "Latin bold, from @fontsource/source-sans-3 files/source-sans-3-latin-700-normal.woff2. Adobe Source Sans 3."

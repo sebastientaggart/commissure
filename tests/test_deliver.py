@@ -14,7 +14,7 @@ from commissure.api import (
 from commissure.deliver.html import check_chart_palette, check_chart_sequential_ramp
 
 ANCHOR = '<a class="site-name" href="https://example.org/"><span>Acme</span></a>'
-CDN = '<link rel="stylesheet" href="https://cdn.example.com/pico.min.css">'
+CDN = '<link rel="stylesheet" href="https://cdn.example.com/style.css">'
 
 
 def _page(tmp_path: Path, brand: Path | None, **kwargs) -> str:
@@ -36,7 +36,7 @@ def test_brand_fragment_is_inserted_unescaped_and_body_is_escaped(tmp_path: Path
     brand = tmp_path / "brand"
     brand.mkdir()
     (brand / "footer.html").write_text("<p>Prepared <em>for</em> Acme</p>", encoding="utf-8")
-    (brand / "brand.css").write_text(":root { --pico-primary: #0b4778; }\n", encoding="utf-8")
+    (brand / "brand.css").write_text(":root { --brand-primary: #0b4778; }\n", encoding="utf-8")
     (brand / "logo.svg").write_text(
         '<svg xmlns="http://www.w3.org/2000/svg"></svg>\n', encoding="utf-8"
     )
@@ -62,8 +62,10 @@ def test_brand_fragment_is_inserted_unescaped_and_body_is_escaped(tmp_path: Path
     assert "static/brand/brand.css" in html
     assert (out / "static" / "report.js").is_file()
     assert (out / "static" / "report.css").is_file()
-    assert (out / "static" / "pico.min.css").is_file()
-    assert (out / "static" / "licenses" / "pico.LICENSE.md").is_file()
+    assert (out / "static" / "fonts" / "source-sans-3-latin-400.woff2").is_file()
+    assert (out / "static" / "fonts" / "source-sans-3-latin-700.woff2").is_file()
+    assert (out / "static" / "licenses" / "source-sans-3.LICENSE.txt").is_file()
+    assert "pico" not in html
     assert not (out / "static" / "chart.umd.min.js").exists()
     assert not (out / "static" / "charts.js").exists()
     assert not (out / "static" / "licenses" / "chartjs.LICENSE.md").exists()
@@ -218,7 +220,7 @@ def _missing_report_css_catalog_classes(css_text: str) -> list[str]:
 
 
 def _header_tool_css_failures(css: str) -> list[str]:
-    """Header tools must beat Pico's summary color and must not paint a disc."""
+    """Header tools stay marks on the navy bar: header ink, no resting fill, not a disc."""
     import re
 
     failures: list[str] = []
@@ -247,7 +249,7 @@ def _header_tool_css_failures(css: str) -> list[str]:
     return failures
 
 
-def test_report_css_palette_tokens_contrast_and_pico_bridge() -> None:
+def test_report_css_palette_tokens_contrast_and_type() -> None:
     """Verify Federal Navy & Ledger tokens meet WCAG AA / 508 and prove the check can fail."""
     import re
 
@@ -275,9 +277,8 @@ def test_report_css_palette_tokens_contrast_and_pico_bridge() -> None:
     bad_badge = {**tokens, "--status-warn-fg": "#d97706"}
     assert any("status-warn" in err for err in _check_report_css_tokens(bad_badge))
 
-    # Pico's `details summary:not([role])` (0,1,2) paints summary text in page ink.
-    # Header tools have to out-specify that or every disclosure glyph is near-black
-    # on the navy bar. The review link is an <a> and was never affected.
+    # Pico's `details summary:not([role])` used to paint summary text in page ink.
+    # Header tools keep a selector specific enough that a bare summary rule does not match.
     assert _header_tool_css_failures(report_css) == []
     reverted = report_css.replace(
         ".app-header details.header-disclosure > summary.header-icon-btn",
@@ -286,14 +287,11 @@ def test_report_css_palette_tokens_contrast_and_pico_bridge() -> None:
     )
     assert _header_tool_css_failures(reverted) != []
 
-    # Pico sets --pico-primary on :root:not([data-theme=dark]) (specificity 0,2,0); report.css
-    # must match that selector so --brand-primary and --brand-control-border take effect.
-    assert ':root:not([data-theme="dark"])' in report_css
-    assert "--pico-primary: var(--brand-primary);" in report_css
-    assert "--pico-form-element-border-color: var(--brand-control-border);" in report_css
-    # Pin 16px root scale (overriding Pico's 125%-131.25% desktop zoom) and restrained headings.
-    assert "--pico-font-size: 100%;" in root_match.group(1)
-    assert re.search(r"h2\s*\{[^}]*--pico-font-size:\s*1\.06rem;", report_css) is not None
+    assert "pico" not in report_css.lower()
+    assert "font-size: 100%;" in report_css
+    assert re.search(r"h2\s*\{[^}]*font-size:\s*1\.5rem;", report_css) is not None
+    assert 'url("fonts/source-sans-3-latin-400.woff2")' in report_css
+    assert 'url("fonts/source-sans-3-latin-700.woff2")' in report_css
     assert re.search(r"thead th\s*\{[^}]*white-space:\s*nowrap;", report_css) is not None
 
     # Every class in the top-of-file component catalog must exist in report.css (prevents drift).
@@ -336,6 +334,14 @@ def test_external_links_open_in_new_tab_while_internal_links_stay_in_place(tmp_p
         Path(__file__).resolve().parents[1] / "commissure" / "deliver" / "static" / "report.js"
     ).read_text(encoding="utf-8")
     assert 'a[href^="http://"], a[href^="https://"], a[href^="//"]' in report_js
+    for symbol in (
+        "mark.table-hit",
+        "Download CSV",
+        "data-page-size",
+        "fold-toggle",
+        "Collapse sections",
+    ):
+        assert symbol in report_js
 
 
 def test_chart_palette_tokens_cvd_separation_and_charts_js_contract() -> None:
