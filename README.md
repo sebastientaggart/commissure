@@ -16,6 +16,10 @@
 
 Teams have to read, cross-check, and summarize thousands of public comments, policy memos, or client documents without missing unreadable scans or losing track of where a claim came from. Spreadsheets are too slow, chat tools guess and cannot cite exact passages at scale, and one-off scripts fail silently on bad files.
 
+## Who it's for
+
+Engagements that need audit-grade document work: findings that hold up when someone checks them, because each one cites its page and passage and a reviewer's random sample measures how often they are wrong. The engagement funds a developer who builds its solution with a coding agent; after that it runs without one, privately, on a single machine you control.
+
 ## What makes it different
 
 - **Machine-checked citations:** Every result points at the exact page and passage in the original file. Commissure verifies every span against the extracted text before saving it and sets unreadable pages aside for local OCR or human review.
@@ -30,10 +34,10 @@ Versioned rules ([`commissure/kit/AGENTS.md`](commissure/kit/AGENTS.md)) and wor
 
 ## When not to use it
 
-- **Not a hosted cloud service:** Runs where you install it; unattended runs use the OS scheduler.
+- **Not hosted SaaS:** Runs on the machine you install it on; unattended runs use the OS scheduler.
 - **Not a multi-user server:** `commissure serve` is one solution for one person on their own machine, with no login. Sharing it across people or solutions is your own infrastructure's job.
-- **Not unsupervised AI:** Produces cited evidence for people to judge rather than making policy decisions on its own.
-- **Not a no-code builder:** Building a new solution requires a developer with an agent; running an existing solution does not.
+- **Not unsupervised decision AI:** Produces cited evidence for people to judge, never decisions on its own.
+- **Not a no-code builder:** Building a new solution takes a developer working with a coding agent; running an existing one does not.
 
 ---
 
