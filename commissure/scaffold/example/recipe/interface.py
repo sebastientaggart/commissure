@@ -2,6 +2,8 @@
 
 A body fragment built from core's `report.css` primitives (`.kpis`, `.chart-bars`, badges);
 core supplies the page shell, the pipeline steps, and `/review` for grading samples.
+"Comments by topic" is the graph read path: `view.edges` answers which comments raise a
+topic, and each edge joins back to its record by item key for the checked quote.
 """
 
 from html import escape
@@ -15,6 +17,35 @@ def _quote(ev) -> str:
     page = f", page {ev.page}" if ev.page else ""
     where = f'<small class="muted">{escape(ev.locator or "")}{page}</small>'
     return f"&ldquo;{escape(ev.text or '')}&rdquo; {where}"
+
+
+def _comments_by_topic(view: InterfaceView, topics: list[str]) -> str:
+    """One row per topic: the comments whose `about` edge points at it, read from the graph.
+
+    An edge's source is the comment's item key, the same key as its `extract` record, so the
+    join needs no locator lookup; the locator shown comes from the record's own Mention.
+    Each query reads the workspace afresh, so a run finishing mid-render can leave an edge
+    without its record; that comment is left out rather than failing the page.
+    """
+    records = {r.subject_key: r.payload for r in view.records("extract")}
+    rows = []
+    for topic in topics:
+        edges = view.edges(kind="about", target_key=("topic", topic))
+        locators = sorted(
+            m.evidence.locator or ""
+            for edge in edges
+            if edge.source_item_key in records
+            for m in records[edge.source_item_key].topics
+            if m.topic == topic
+        )
+        rows.append(
+            f"<tr><td><strong>{escape(topic)}</strong></td>"
+            f"<td>{escape(', '.join(locators))}</td></tr>"
+        )
+    return (
+        "<section><h2>Comments by topic</h2><table><thead><tr><th>Topic</th>"
+        "<th>Raised in</th></tr></thead><tbody>" + "".join(rows) + "</tbody></table></section>"
+    )
 
 
 def render(view: InterfaceView) -> str:
@@ -64,7 +95,8 @@ def render(view: InterfaceView) -> str:
     return (
         f'<section><h2>Proposal 7 comments</h2><div class="kpis">{kpis}</div></section>'
         f'<section><h2>Topics raised</h2><ul class="chart-bars">{bars}</ul></section>'
-        f"<section><h2>Set aside</h2><ul>{set_aside or '<li>None</li>'}</ul></section>"
+        + _comments_by_topic(view, list(t.topics))
+        + f"<section><h2>Set aside</h2><ul>{set_aside or '<li>None</li>'}</ul></section>"
         "<section><h2>Every comment, with its evidence</h2><p>Grade a random sample against "
         'the originals at <a href="/review">/review</a>.</p><table data-sortable><thead><tr>'
         "<th>Position</th><th>Stated as</th><th>Topics</th></tr></thead><tbody>"

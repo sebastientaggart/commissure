@@ -7,6 +7,7 @@ point is that every result is checked against its original.
 """
 
 import json
+import re
 import subprocess
 import sys
 import threading
@@ -88,6 +89,19 @@ def test_example_runs_offline_and_serves_its_results(cli, example):
     assert mentions > 0
     assert graph["entity", "topic"]["n"] == graph["edge", "about"]["n"] == mentions
     assert graph["edge", "about"]["unresolved"] == graph["edge", "about"]["stale"] == 0
+
+    # The interface reads the graph back: each topic lists the comments whose edge points at
+    # it, and that agrees with the checked Mentions in the payloads.
+    raised: dict[str, list[str]] = {}
+    for r in Pipeline(example / "workspace", example / "recipe").records("extract").values():
+        for m in (r.payload or {}).get("topics", []):
+            raised.setdefault(m["topic"], []).append(m["evidence"]["locator"])
+    section = page.split("<h2>Comments by topic</h2>", 1)[1].split("</table>", 1)[0]
+    shown = {
+        topic: sorted(filter(None, locs.split(", ")))
+        for topic, locs in re.findall(r"<td><strong>([^<]+)</strong></td><td>([^<]*)</td>", section)
+    }
+    assert shown == {topic: sorted(locs) for topic, locs in raised.items()}
 
     checks = json.loads(cli("review", "checks", "--json").stdout)["checks"]
     ids = {c["id"] for c in checks}
