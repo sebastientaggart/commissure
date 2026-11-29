@@ -222,7 +222,9 @@ uv run commissure run --step consolidate --json
 `commissure inspect` opens `state.db` read-only without taking the workspace lock or running migrations, so it can run while `commissure run` is active:
 
 ```sh
-# High-level workspace summary (sources, roles, runs, staleness, drift, issues, LLM calls)
+# High-level workspace summary (sources, roles, runs, staleness, review exposure, drift,
+# issues, LLM calls). In a solution folder, or with --recipe, staleness compares the
+# recipe on disk, so an edit shows before any run.
 uv run commissure inspect --json
 
 # Compare multiple workspaces side by side
@@ -235,6 +237,8 @@ uv run commissure inspect --subject "report-2026.pdf"
 # Inspect a single cached LLM request and raw response
 uv run commissure inspect --call 14
 ```
+
+"Review exposure" lists, per stage, how many current results are stale and why (`code 21 (recipe/extract.py changed), params 2`), the samples drawn from them, and how many verdicts the next run of the stage supersedes. Read it before rerunning a stage someone has reviewed (section 3, "What Invalidates Review Work").
 
 `--subject` displays every run that touched the subject, whether the original source file still matches the ingested blob, `#page=N` file links for parse diagnostics, extracted text per parser, current record payloads, and resolved `evidence_review` spans with surrounding context and OCR trust.
 
@@ -359,9 +363,27 @@ uv run commissure review record 12 correct --reviewer alice --note "Matches tabl
 # Record an ad-hoc spot check (logged, never counted in sample error rates)
 uv run commissure review spot --subject item:26 --check extract:/evidence --pointer /evidence
 
-# View sample error rates and Wilson 95% confidence intervals
+# After a rerun: a new sample, then confirm earlier agreeing verdicts on identical instances
+uv run commissure review carry 13 --reviewer alice
+
+# View sample error rates, Wilson 95% intervals, and whether each sample is still current
 uv run commissure review report --json
 ```
+
+#### What Invalidates Review Work
+A verdict is on one result of one run. Any run of a stage writes new results for every subject it covers, stale or not, so each sample drawn from the old ones becomes **superseded**: `review report`, `/review`, and the run's own output say so, and its rate keeps describing the run it was drawn from. Draw a new sample, then `review carry` (or "Confirm" on `/review`) records the earlier verdicts on identical instances as yours, where they all agree. What makes results stale, and so forces that rerun before you can sample again:
+
+| Change | Stale | Earlier verdicts | See it first |
+|---|---|---|---|
+| Any byte of a recipe file the stage imports or lists in `assets` (a comment, import order, `ruff --fix`, a reformat) | that stage, `code` | carry: values are unchanged | `inspect` names the file |
+| `Stage(...)` declaration, payload schema, or code defined in `recipe.py` | that stage, `code` | carry where values are unchanged | `inspect` says which part |
+| A check's question | nothing | unaffected | |
+| Stage parameters (`--param`, or new `params=` defaults) | that stage, `params` | carry where values are unchanged | after the next run of any stage registers them |
+| A changed original, re-ingested | its results, `version`; downstream, `input` | checks over `Evidence` do not carry (evidence names the old version); other values carry where unchanged | `inspect` |
+| An upstream stage's rerun that changes what it produced | downstream, `input` | carry where values are unchanged | `inspect` |
+| A core upgrade that changes a parser version (text reparsed into new rows) | nothing, when the text is identical | checks over `Evidence` do not carry after the next rerun: evidence names the text row ([#19](https://github.com/sebastientaggart/commissure/issues/19)) | upgrade notes in `CHANGELOG.md`; once migrated (`prune --dry-run`), `inspect` |
+
+A partial rerun (`--limit`) supersedes the subjects it reran; a group or run stage's results change only when its run completes. A deliverable with `reads_review=True` sees each sample's state as `snapshot["status"]` in `ctx.review_report()`; its `lines` cover every sample, so a recipe that should not publish a superseded sample's rate filters on that status itself.
 
 To review in the browser or interact with a recipe's local web `INTERFACE`:
 

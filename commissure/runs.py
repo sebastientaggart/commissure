@@ -28,7 +28,7 @@ class EmptyDiscovery(Exception):
     """Discovery found nothing and the run did not permit it."""
 
 
-RUN_COLUMNS = ("stage_fp", "recipe_fp", "params", "resumes_run_id", "override")
+RUN_COLUMNS = ("stage_fp", "recipe_fp", "stage_manifest", "params", "resumes_run_id", "override")
 
 
 def start_run(

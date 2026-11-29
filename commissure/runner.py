@@ -281,6 +281,8 @@ class Plan:
     execute: Callable[[RunContext, Subject], RecordEnvelope]
     store: Callable[[sqlite3.Connection, int, Subject, RecordEnvelope], dict[str, int]]
     recipe_fp: str | None = None
+    # What stage_fp covered, part by part (`recipes.stage_manifest`); recorded on the run.
+    stage_manifest: dict[str, Any] | None = None
     cache: bool = False
     allow_empty: bool = False
     allow_nothing_attempted: bool = False
@@ -437,6 +439,7 @@ def run_plan(
         config=config,
         stage_fp=plan.stage_fp,
         recipe_fp=plan.recipe_fp,
+        stage_manifest=canonical(plan.stage_manifest) if plan.stage_manifest else None,
         params=canonical(plan.params),
         resumes_run_id=resume_of,
         override="fresh" if fresh else None,

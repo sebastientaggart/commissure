@@ -40,6 +40,7 @@ from markupsafe import Markup, escape
 
 from commissure import review
 from commissure.inspect import open_readonly
+from commissure.staleness import describe_sample_state
 from commissure.workspace import BLOBS_DIR, DB_NAME, MIGRATIONS, BlobStore, WorkspaceError
 
 if TYPE_CHECKING:
@@ -248,9 +249,10 @@ class ReviewPages:
         if conn is not None:
             try:
                 recipe = self.app._load_current_recipe()
-                rep = review.report(conn)
+                rep = review.report(conn, recipe)
                 for s in rep["samples"]:
                     s["next_instance"] = review.pending(conn, s["id"])
+                    s["snapshot_label"] = describe_sample_state(s["snapshot"])
                 context |= {
                     "checks": list(review.iter_checks_with_population(conn, recipe)),
                     "samples": rep["samples"],
@@ -265,9 +267,10 @@ class ReviewPages:
         if conn is None:
             return self.app._text_error(404, "no workspace to review yet")
         try:
-            [summary] = [s for s in review.report(conn)["samples"] if s["id"] == sample_id] or [
-                None
-            ]
+            recipe = self.app._load_current_recipe()
+            [summary] = [
+                s for s in review.report(conn, recipe)["samples"] if s["id"] == sample_id
+            ] or [None]
             if summary is None:
                 return self.app._text_error(404, f"no sample {sample_id}")
             instances = review.sample_instances(conn, sample_id)

@@ -977,11 +977,35 @@ MIGRATIONS: list[str] = [
     JOIN sources s ON s.id = i.source_id
     WHERE co.stage LIKE 'parse.%';
     """,
+    # 11: what a recipe run's stage fingerprint covered (`recipes.stage_manifest`): hashes
+    # of the declaration, of code defined in recipe.py, and of each file, so `inspect` and
+    # `review` can say which part changed since a snapshot. NULL on earlier runs and on
+    # core steps, whose fingerprint is a parser version.
+    """
+    ALTER TABLE runs ADD COLUMN stage_manifest TEXT
+        CHECK (stage_manifest IS NULL OR json_valid(stage_manifest));
+    """,
 ]
 
 
 class WorkspaceError(Exception):
     """The workspace cannot be opened as requested."""
+
+
+def schema_mismatch(root: Path, version: int, reader: str) -> str:
+    """Why a read-only `reader` refuses a workspace at another schema version, and the
+    side-effect-free way forward. Running a stage would also migrate, but a recipe stage's
+    run supersedes the samples drawn from it, so it is not the advice."""
+    msg = (
+        f"{root}: schema version {version}, this code expects {len(MIGRATIONS)};"
+        f" {reader} does not migrate"
+    )
+    if version < len(MIGRATIONS):
+        return (
+            msg + "; back up state.db, then `commissure prune --dry-run` applies the pending"
+            " migrations and changes nothing else"
+        )
+    return msg + "; it was written by a newer commissure"
 
 
 class WorkspaceLocked(WorkspaceError):

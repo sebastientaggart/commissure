@@ -215,6 +215,8 @@ def test_inspect_refuses_to_migrate_an_older_database(cli, tmp_path):
     assert result.exit_code == 2
     assert "schema version 0" in result.stderr
     assert "does not migrate" in result.stderr
+    # The way forward migrates without running a stage, which would supersede samples.
+    assert "commissure prune --dry-run" in result.stderr.replace("\n", " ")
     assert db.read_bytes() == before
     conn = sqlite3.connect(db)
     try:

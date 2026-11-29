@@ -82,6 +82,7 @@ from commissure.workspace import (
     lock,
     open_workspace,
     resolve_source_uri,
+    schema_mismatch,
 )
 
 _TEMPLATES_DIR = Path(__file__).resolve().parent / "deliver" / "templates"
@@ -951,10 +952,7 @@ def _open_current(db_path: Path) -> sqlite3.Connection:
     version = conn.execute("PRAGMA user_version").fetchone()[0]
     if version != len(MIGRATIONS):
         conn.close()
-        raise WorkspaceError(
-            f"{db_path.parent}: schema version {version}, this code expects {len(MIGRATIONS)}; "
-            "run a stage once to migrate"
-        )
+        raise WorkspaceError(schema_mismatch(db_path.parent, version, "serve"))
     return conn
 
 

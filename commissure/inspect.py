@@ -12,12 +12,18 @@ from __future__ import annotations
 import json
 import sqlite3
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from rich.console import Console
 from rich.markup import escape
 from rich.table import Table
 
+from commissure.staleness import (
+    describe_sample_state,
+    describe_staleness,
+    sample_states,
+    stage_staleness,
+)
 from commissure.workspace import (
     BLOBS_DIR,
     DB_NAME,
@@ -25,7 +31,11 @@ from commissure.workspace import (
     BlobStore,
     WorkspaceError,
     resolve_source_uri,
+    schema_mismatch,
 )
+
+if TYPE_CHECKING:
+    from commissure.recipes import Recipe
 
 # Columns a run may leave NULL. NULL means "this step does not measure it".
 SIGNALS = (
@@ -96,6 +106,7 @@ def inspect_workspaces(
     call: int | None = None,
     only_errors: bool = False,
     limit: int | None = None,
+    recipe: Recipe | None = None,
 ) -> dict[str, Any]:
     return {
         "workspaces": [
@@ -107,6 +118,7 @@ def inspect_workspaces(
                 call=call,
                 only_errors=only_errors,
                 limit=limit,
+                recipe=recipe,
             )
             for root in roots
         ]
@@ -122,7 +134,11 @@ def inspect_workspace(
     call: int | None = None,
     only_errors: bool = False,
     limit: int | None = None,
+    recipe: Recipe | None = None,
 ) -> dict[str, Any]:
+    """The workspace as `state.db` records it. With `recipe`, code staleness compares the
+    recipe on disk (as `review` and `serve` do), so an edit shows before any run; without
+    it, only a run's registration of the stages moves `code_stale`."""
     root = root.resolve()
     if not root.is_dir():
         raise WorkspaceError(f"workspace path {root} is not a directory")
@@ -133,10 +149,7 @@ def inspect_workspace(
     try:
         version = conn.execute("PRAGMA user_version").fetchone()[0]
         if version != len(MIGRATIONS):
-            raise WorkspaceError(
-                f"{root}: schema version {version}, this code expects {len(MIGRATIONS)}; "
-                "inspect does not migrate"
-            )
+            raise WorkspaceError(schema_mismatch(root, version, "inspect"))
         all_runs = _runs(conn, "runs")
         target_run_id = _resolve_run_selector(all_runs, run, stage=stage, only_errors=only_errors)
         call_detail = _call_detail(conn, call) if call is not None else None
@@ -159,9 +172,10 @@ def inspect_workspace(
         if limit is not None:
             runs = runs[-limit:]
 
+        fps = {recipe.stage_name(n): fp for n, fp in recipe.stage_fps.items()} if recipe else {}
         outcomes = [
             r
-            for r in _outcomes(conn)
+            for r in _outcomes(conn, fps)
             if _stage_matches(r["stage"], stage)
             and (not only_errors or r["outcome"] == "quarantined")
         ]
@@ -209,6 +223,10 @@ def inspect_workspace(
             "llm_calls_by_run": llm_by_run,
             "llm_calls_by_model": _llm_calls_by_model(conn),
             "llm_calls": llm_calls,
+            "recipe": None if recipe is None else {"name": recipe.name, "path": str(recipe.path)},
+            "review_exposure": [
+                r for r in _review_exposure(conn, recipe) if _stage_matches(r["stage"], stage)
+            ],
         }
         if subject_keys is not None:
             subj_outcomes = _subject_outcomes(
@@ -283,6 +301,7 @@ def render(report: dict[str, Any], console: Console) -> None:
                 for row in ws["outcomes"]
             ],
         )
+        _render_exposure(console, ws)
         _table(
             console,
             "Current graph",
@@ -565,6 +584,32 @@ def _short(value: Any) -> str:
     return f"{value:.1f}" if isinstance(value, float) else str(value)
 
 
+def _render_exposure(console: Console, ws: dict[str, Any]) -> None:
+    exposure = ws.get("review_exposure") or []
+    _table(
+        console,
+        "Review exposure",
+        ["stage", "current", "stale", "why", "samples", "verdicts a rerun supersedes"],
+        [
+            [
+                row["stage"],
+                row["n"],
+                row["stale"],
+                row["causes"] or None,
+                "; ".join(f"#{s['sample_id']} {describe_sample_state(s)}" for s in row["samples"])
+                or None,
+                row["judged_on_current"],
+            ]
+            for row in exposure
+        ],
+    )
+    if ws.get("recipe") is None and exposure:
+        console.print(
+            "[dim]code staleness is as last registered by a run; pass --recipe (or run from"
+            " a solution folder) to compare with the recipe on disk[/dim]"
+        )
+
+
 def _table(console: Console, title: str, headers: list[str], rows: list[list[Any]]) -> None:
     table = Table(*headers, title=f"{title} ({len(rows)})", title_justify="left")
     for row in rows:
@@ -614,20 +659,88 @@ def _runs(conn: sqlite3.Connection, relation: str) -> list[dict[str, Any]]:
     return rows
 
 
-def _outcomes(conn: sqlite3.Connection) -> list[dict[str, Any]]:
+def _outcomes(conn: sqlite3.Connection, fps: dict[str, str] | None = None) -> list[dict[str, Any]]:
+    """Current outcomes per stage and outcome. A stage in `fps` (qualified name -> the
+    loaded recipe's fingerprint) counts `code_stale` against it instead of the registry."""
+    fps = fps or {}
     rows = conn.execute(
         """
-        SELECT stage, outcome, count(*) AS n,
+        SELECT stage, outcome, stage_fp, count(*) AS n,
                sum(version_stale) AS version_stale,
                sum(code_stale) AS code_stale,
                sum(params_stale) AS params_stale,
                sum(input_stale) AS input_stale
         FROM current_outcomes
-        GROUP BY stage, outcome
+        GROUP BY stage, outcome, stage_fp
         ORDER BY stage, outcome
         """
     ).fetchall()
-    return [dict(row) for row in rows]
+    out: dict[tuple[str, str], dict[str, Any]] = {}
+    for row in rows:
+        key = (row["stage"], row["outcome"])
+        agg = out.setdefault(
+            key,
+            {"stage": key[0], "outcome": key[1], "n": 0, "version_stale": 0, "code_stale": 0,
+             "params_stale": 0, "input_stale": 0},
+        )  # fmt: skip
+        agg["n"] += row["n"]
+        for flag in ("version_stale", "params_stale", "input_stale"):
+            agg[flag] += row[flag]
+        if row["stage"] in fps:
+            agg["code_stale"] += row["n"] if row["stage_fp"] != fps[row["stage"]] else 0
+        else:
+            agg["code_stale"] += row["code_stale"]
+    return list(out.values())
+
+
+def _review_exposure(conn: sqlite3.Connection, recipe: Recipe | None) -> list[dict[str, Any]]:
+    """Per recipe stage (and any stage a sample was drawn from): why its current outcomes
+    are stale, and which samples judged them, so a person sees what a rerun replaces."""
+    states = sample_states(conn, recipe)
+    sample_stage = {
+        r["sample_id"]: r["stage"]
+        for r in conn.execute(
+            "SELECT sample_id, min(stage) AS stage FROM review_instances"
+            " WHERE sample_id IS NOT NULL GROUP BY sample_id"
+        )
+    }
+    checks = dict(conn.execute("SELECT id, check_id FROM review_samples").fetchall())
+    stages = set(sample_stage.values())
+    stages |= {
+        r[0]
+        for r in conn.execute(
+            "SELECT DISTINCT stage FROM current_outcomes"
+            " WHERE stage != 'ingest' AND stage NOT LIKE 'parse.%'"
+        )
+    }
+    if recipe is not None:
+        stages |= {recipe.stage_name(n) for n in recipe.stages}
+    out = []
+    for stage in sorted(stages):
+        short = stage.split(".", 1)[1] if recipe and stage.startswith(f"{recipe.name}.") else None
+        rep = stage_staleness(
+            conn,
+            stage,
+            current_fp=recipe.stage_fps.get(short) if recipe and short else None,
+            current_manifest=recipe.stage_manifests.get(short) if recipe and short else None,
+        )
+        samples = [
+            {"sample_id": sid, "check_id": checks[sid], **states[sid]}
+            for sid, st in sorted(sample_stage.items())
+            if st == stage and sid in states
+        ]
+        on_current = [s for s in samples if s["status"] != "superseded"]
+        out.append(
+            {
+                **rep,
+                "causes": describe_staleness(rep),
+                "samples": samples,
+                # A rerun writes new outcomes for every subject, stale or not: each of these
+                # samples becomes superseded, and its verdicts carry only to identical values.
+                "judged_on_current": sum(s["judged"] for s in on_current),
+            }
+        )
+    return out
 
 
 def _graph(conn: sqlite3.Connection) -> list[dict[str, Any]]:

@@ -24,7 +24,14 @@ from commissure.parse import extension
 from commissure.probe.tabular import HEADER_ASSUMPTION, probe_csv, probe_xlsx
 from commissure.recipes import parsers_for
 from commissure.runner import canonical
-from commissure.workspace import BLOBS_DIR, DB_NAME, MIGRATIONS, BlobStore, WorkspaceError
+from commissure.workspace import (
+    BLOBS_DIR,
+    DB_NAME,
+    MIGRATIONS,
+    BlobStore,
+    WorkspaceError,
+    schema_mismatch,
+)
 
 DEFAULT_TEXT = ("ocr", "default")
 PROBE_SHEET_EXTS = {".csv", ".xlsx", ".xlsm"}
@@ -49,10 +56,7 @@ def recon_workspace(
     try:
         version = conn.execute("PRAGMA user_version").fetchone()[0]
         if version != len(MIGRATIONS):
-            raise WorkspaceError(
-                f"{root}: schema version {version}, this code expects {len(MIGRATIONS)}; "
-                "recon does not migrate"
-            )
+            raise WorkspaceError(schema_mismatch(root, version, "recon"))
         return _report(conn, root, preference=preference, min_repeat=min_repeat, version=version)
     except sqlite3.Error as exc:
         raise WorkspaceError(f"{root}: {exc}") from exc

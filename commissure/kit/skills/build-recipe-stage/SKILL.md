@@ -85,6 +85,9 @@ models in `schema.py` until a split is clearly needed.
    uv run commissure inspect --subject <key_or_locator> --json
    uv run commissure inspect --call <call_id> --json   # LLM: raw request + response
    ```
+   Before rerunning a stage someone has reviewed, read `review_exposure` in
+   `inspect --json`: a rerun supersedes every sample drawn from the stage, and reformatting
+   a recipe file (even `ruff --fix`) makes the stage stale. Say so before running it.
    `--limit N` takes the first N pending subjects—also hit quarantine cases from
    the contract (`AGENTS.md`) via `--subject` or a targeted fixture. Verify counts against
    `discovered` (zero successes = failed run; a suspiciously all-valid run is also wrong).

@@ -10,8 +10,8 @@ Commands (in a solution folder, `--recipe` and `--workspace` default to `recipe/
     commissure run --step <stage> [--recipe R] [--workspace W] [--limit N] [--fresh]
                                   [--no-cache] [--param K=V] [--json]
     commissure recon [--workspace W] [--json]
-    commissure inspect [--workspace W] [--run <id|latest|failed>] [--stage S] [--subject K]
-                       [--call ID] [--only-errors] [--limit N] [--json]
+    commissure inspect [--workspace W] [--recipe R] [--run <id|latest|failed>] [--stage S]
+                       [--subject K] [--call ID] [--only-errors] [--limit N] [--json]
     commissure search <query> [--workspace W] [--limit N] [--json]
     commissure prune [--workspace W] [--dry-run] [--vacuum] [--json]
     commissure sources relocate <old> <new> [--workspace W] [--dry-run] [--json]
@@ -73,6 +73,7 @@ from commissure.runner import reap_abandoned, run_plan
 from commissure.scaffold import KIT_DIR, ScaffoldError, kit_skills, scaffold_solution, write_kit
 from commissure.search import DEFAULT_LIMIT, SearchUsageError, search
 from commissure.serve import InterfaceApp, make_server
+from commissure.staleness import superseded_by
 from commissure.tools import licenses
 from commissure.workspace import (
     DB_NAME,
@@ -82,6 +83,7 @@ from commissure.workspace import (
     lock,
     open_workspace,
     prune_workspace,
+    schema_mismatch,
 )
 
 EXIT_OK, EXIT_FAILED, EXIT_USAGE, EXIT_LOCKED = 0, 1, 2, 3
@@ -233,10 +235,36 @@ def inspect(
             help="Cap row-level lists (runs, issues, llm_calls) to the newest N rows.",
         ),
     ] = None,
+    recipe: Annotated[
+        Path | None,
+        typer.Option(
+            envvar="COMMISSURE_RECIPE",
+            help="Recipe folder to compare code staleness with (default: ./recipe in a"
+            " solution directory). Loading it runs the recipe's module code; nothing is"
+            " written.",
+        ),
+    ] = None,
     as_json: Annotated[bool, typer.Option("--json", help="Machine-readable output.")] = False,
 ) -> None:
-    """Show runs, item counts, and quarantine diagnostics. Writes nothing."""
+    """Show runs, item counts, staleness, review exposure, and quarantine diagnostics.
+
+    Writes nothing.
+    """
     roots = _inspect_roots(workspace)
+    loaded = None
+    if recipe is not None:
+        try:
+            loaded = load_recipe(recipe)
+        except RecipeError as exc:
+            _fail_usage(str(exc))
+    elif (Path.cwd() / "recipe" / "recipe.py").is_file():
+        try:
+            loaded = load_recipe(Path.cwd() / "recipe")
+        except RecipeError as exc:
+            # An implicit recipe that does not load must not hide the workspace.
+            typer.echo(
+                f"warning: recipe not loaded ({exc}); staleness as last registered", err=True
+            )
     try:
         report = inspect_workspaces(
             roots,
@@ -246,6 +274,7 @@ def inspect(
             call=call,
             only_errors=only_errors,
             limit=limit,
+            recipe=loaded,
         )
     except (WorkspaceError, ValueError) as exc:
         _fail_usage(str(exc))
@@ -294,10 +323,7 @@ def search_cmd(
             _fail_usage(str(exc))
         version = conn.execute("PRAGMA user_version").fetchone()[0]
         if version != len(MIGRATIONS):
-            _fail_usage(
-                f"{root}: schema version {version}, this code expects {len(MIGRATIONS)}; "
-                "search does not migrate"
-            )
+            _fail_usage(schema_mismatch(root, version, "search"))
         hits = search(conn, query, parser=parser, limit=limit, phrase=use_phrase)
     except SearchUsageError as exc:
         _fail_usage(str(exc))
@@ -662,6 +688,7 @@ def run(
     # that used to be quiet must stay quiet.
     show_progress = progress if progress is not None else sys.stderr.isatty()
     reporter = ProgressReporter(lambda line: typer.echo(line, err=True)) if show_progress else None
+    superseded: list[dict] = []
     try:
         if step == "ingest":
             check_folder_source(source, workspace)
@@ -706,6 +733,7 @@ def run(
                     )
                     if reporter is not None:
                         reporter.finish()
+                    superseded = superseded_by(ws.conn, result.run_id)
             finally:
                 ws.close()
     except WorkspaceLocked as exc:
@@ -715,12 +743,21 @@ def run(
         _fail_usage(str(exc))
 
     report = {"step": step, "workspace": str(ws.root), **result.as_dict()}
+    if step != "ingest":
+        report["superseded_samples"] = superseded
     if as_json:
         typer.echo(json.dumps(report, indent=2))
     else:
         for key, value in report.items():
-            if key not in ("step", "workspace") and value is not None:
+            if key not in ("step", "workspace", "superseded_samples") and value is not None:
                 typer.echo(f"{key:>14}: {value}")
+        for s in report.get("superseded_samples") or []:
+            typer.echo(
+                f"superseded: sample {s['sample_id']} ({s['check_id']}): this run replaced"
+                f" {s['superseded']} of its {s['instances']} results; its {s['judged']}"
+                " verdict(s) describe the earlier run. Draw a new sample, then `commissure"
+                " review carry <sample>` for instances identical to judged ones."
+            )
     raise typer.Exit(EXIT_FAILED if result.status == "failed" else EXIT_OK)
 
 
@@ -1022,12 +1059,41 @@ def review_spot(
     raise typer.Exit(EXIT_OK)
 
 
-@review_app.command("report")
-def review_report(workspace: ReviewWorkspace = None, as_json: AsJson = False) -> None:
-    """Per sample: verdict counts, error rate, and its Wilson 95% interval. Writes nothing."""
+@review_app.command("carry")
+def review_carry(
+    sample: Annotated[int, typer.Argument(help="Sample id whose pending instances to carry.")],
+    workspace: ReviewWorkspace = None,
+    reviewer: Reviewer = None,
+    as_json: AsJson = False,
+) -> None:
+    """Record earlier verdicts on identical instances as your own, where they all agree.
+
+    Only pending instances are carried; one whose earlier answers conflict stays pending.
+    """
     _, conn, _ = _review_open(workspace, None)
     try:
-        rep = review.report(conn)
+        out = _review_call(review.carry, conn, sample, reviewer=reviewer)
+    finally:
+        conn.close()
+    if as_json:
+        typer.echo(json.dumps({"sample_id": sample, **out}, indent=2))
+    else:
+        typer.echo(
+            f"sample {sample}: carried {out['carried']} earlier verdict(s);"
+            f" {out['conflicting']} conflicting left pending"
+        )
+    raise typer.Exit(EXIT_OK)
+
+
+@review_app.command("report")
+def review_report(
+    workspace: ReviewWorkspace = None, recipe: ReviewRecipe = None, as_json: AsJson = False
+) -> None:
+    """Per sample: verdict counts, error rate, its Wilson 95% interval, and whether the
+    sampled results are still current. Writes nothing."""
+    _, conn, loaded = _review_open(workspace, recipe)
+    try:
+        rep = review.report(conn, loaded)
     finally:
         conn.close()
     if as_json:

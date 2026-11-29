@@ -74,9 +74,10 @@ Every subject touched by a stage receives one of four outcomes in the ledger:
 - Any stage may also supply `gate(counts) -> list[str]` to enforce domain-specific thresholds over `discovered`, `valid`, `warning`, `quarantined`, and `skipped`.
 
 ### Automatic Staleness Fingerprinting
-Each completed stage run is an append-only snapshot. Core computes a stage fingerprint (`stage_fp`) from the stage declaration, the JSON Schema of its Pydantic model, `Stage.assets`, and the AST of every recipe module reachable through transitive relative imports (`from . module import ...`):
+Each completed stage run is an append-only snapshot. Core computes a stage fingerprint (`stage_fp`) from the stage declaration, the JSON Schema of its Pydantic model, the source of any code it uses that is defined in `recipe.py`, and the **bytes** of `Stage.assets` and of every recipe module reachable through transitive relative imports (`from . module import ...`). Bytes, not behaviour: a comment, an import order, or a formatter run changes the fingerprint. Each recipe run records the parts it hashed (`runs.stage_manifest`: the declaration, inline code, and each file), so `inspect` and `review` can name what changed since a snapshot:
 - Editing one stage's code marks only that stage's earlier outputs `code_stale` in `current_outcomes` / `current_records` without staling upstream stages or requiring manual version bumps.
 - Parameter changes, upstream record updates, and new item versions are tracked separately as `params_stale`, `input_stale`, and `version_stale`.
+- `code_stale` in the views moves only when a run registers the recipe's stages. `commissure inspect` and `commissure review`, given the recipe (`--recipe`, or a solution folder), compare with the recipe on disk instead, so an edit shows before any run.
 
 ---
 

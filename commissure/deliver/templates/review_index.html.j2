@@ -36,7 +36,7 @@
         <tr>
           <td><a href="/review/sample/{{ s.id }}">{{ s.id }}</a></td>
           <td><code>{{ s.check_id }}</code><br><span class="muted">{{ s.question }}</span></td>
-          <td>{{ s.n }} of {{ s.population }}{% if s.census %} (all){% endif %}<br><span class="muted">run {{ s.snapshot_run_id or "-" }}, seed {{ s.seed }}, {{ s.reviewer }}</span></td>
+          <td>{{ s.n }} of {{ s.population }}{% if s.census %} (all){% endif %}<br><span class="muted">run {{ s.snapshot_run_id or "-" }}, seed {{ s.seed }}, {{ s.reviewer }}</span>{% if s.snapshot and s.snapshot.status != "current" %}<br><span class="badge badge-warn">{{ s.snapshot_label }}</span>{% endif %}</td>
           <td>{{ s.correct + s.wrong + s.unclear }} / {{ s.n }}</td>
           <td>{{ s.wrong }}</td>
           <td>{{ s.unclear }}</td>
