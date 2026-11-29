@@ -37,7 +37,24 @@ brew install tesseract && brew pin tesseract   # optional: needed for tests/test
 
 - **Core vs. solution boundary:** `commissure/` and `tests/` never contain a client, office, solution name, corpus name, or machine path ([`AGENTS.md` Section 1](../AGENTS.md); `tests/test_repository.py` checks paths and credentials).
 - **Rule of Two:** Keep new helpers inside a solution's `recipe/` on first use and graduate them to `commissure/patterns/` only when a second recipe needs them ([`commissure/kit/AGENTS.md` Section 3](../commissure/kit/AGENTS.md)).
+- **Recipe surface:** a new name in `commissure.api` or `commissure.testing` meets the bar in "Recipe surface" below: an independent second consumer, internals otherwise, or already on the surface.
 - **One solution per process:** `commissure serve` mounts one recipe `INTERFACE` and `/review/*` for one workspace. Multi-solution serving, path-prefix mounts, reverse proxies, authentication, and multi-tenant review are non-goals; clients configure shared hosting themselves ([`commissure/kit/AGENTS.md` Section 3](../commissure/kit/AGENTS.md)).
+
+## Recipe surface
+
+`commissure.api` (what recipes import) and `commissure.testing` (what solution tests import) are the public surface. Everything on them is something every solution may come to depend on, so it grows only on evidence. A new public name meets one of these, and the request or pull request says which:
+
+1. **Independent second consumer:** a second solution needs it, from a different engagement than the first. Two recipes of one engagement count as one consumer: they share an author, a domain, and a way of reading their corpus, so their agreement is not a second need.
+2. **Internals otherwise:** without it, a recipe or solution test has to import a core internal (any `commissure.*` module other than `api`, `patterns`, and `testing`; `commissure.workspace.open_workspace` and `commissure.recipes.load_recipe` are allowed in tests). Name the import it replaces.
+3. **Already on the surface:** a type an existing export returns, accepts, or raises, or a constant it takes. It comes with that export and needs no case of its own.
+
+Before any of these, prefer, in order:
+
+- **Keep it in the recipe.** A helper starts in `recipe/` and stays there while one solution uses it.
+- **Graduate it to `commissure/patterns/`** under the Rule of Two ([`commissure/kit/AGENTS.md` Section 3](../commissure/kit/AGENTS.md)): a second recipe needs it, or the operator asks. Patterns are opt-in helpers over the surface, not part of it, so the bar for them stays "a second recipe".
+- **Use what the surface already has.** A judgment a reviewer samples is a payload field with `Evidence` under a `Check`; it does not need a new export. For example, which action decides an authority's status is a field on the graph stage, with its deciding quote as `Evidence`: `patterns.currency` already owns the rule, and one engagement's two recipes are not a second consumer (#15, #17).
+
+A name on the surface stays for the whole minor version. Removing or renaming one is a minor release with an **Upgrading** entry; adding one is an **Added** entry. `tests/test_api_surface.py` pins both surfaces, so a new name fails until the pin, this bar, and the changelog agree.
 
 ## How a change reaches `dev`
 

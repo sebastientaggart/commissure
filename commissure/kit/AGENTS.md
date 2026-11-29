@@ -36,14 +36,14 @@ Use these exact nouns without inventing synonyms:
 ## 3. Boundaries
 
 - **Public surface:** Recipes import only from `commissure.api` (and optionally `commissure.patterns`), never from internal core modules or provider SDKs. Solution tests use `commissure.testing` (`commissure_run` and `Pipeline`; `commissure.workspace.open_workspace` and `commissure.recipes.load_recipe` remain available when needed). Needing any other internal import is a sign a core change is needed.
-- **Rule of Two:** Keep domain schemas, extraction rules, and helpers inside the solution's `recipe/`. A helper graduates to `commissure/patterns/` only when a second recipe needs it or the operator asks.
+- **Rule of Two:** Keep domain schemas, extraction rules, and helpers inside the solution's `recipe/`. A helper graduates to `commissure/patterns/` only when a second recipe needs it or the operator asks. A new name in `commissure.api` or `commissure.testing` asks more: a second solution from a different engagement needs it (two recipes of one engagement are one consumer), or without it a recipe or test must import a core internal, or it is a type an existing export already returns, accepts, or raises (core's `docs/contributing.md`, "Recipe surface"). Try the surface you have first: a judgment a reviewer samples is a payload field with `Evidence` under a `Check`.
 - **Pre-ingest fetchers** (scripts that populate `intake/` and read `.env`) go in `recipe/tools/`.
 - **Scheduling belongs to the OS** (`cron`, `launchd`, `systemd`), supported by workspace lockfiles, `--trigger`, and deterministic exit codes (`0` ok/noop, `1` failed, `2` usage/config error, `3` locked).
 - **Serving is one solution, one process:** `commissure serve` mounts one recipe's `INTERFACE` and `/review/*` for one workspace on one port, bound to loopback by default, with no login (reviewer names are self-declared). Serving several solutions together, path-prefix mounts, reverse proxies, TLS, authentication, and shared or multi-user review belong to the host's infrastructure, never core. A proxy in front of `serve` gives each solution its own origin (host or port), because core's pages use root-relative URLs. Don't file a core request for any of these.
 - **Core changes:** Never patch the installed `commissure` under `.venv/` to get unblocked. When a task needs a domain-neutral change in core, stop and tell the operator. Core is public, so a request names no client, agency, solution, or corpus, title included. Write the issue body to `docs/plans/upstream-<YYYY-MM-DD>-<short-title>.md` (gitignored) with these headings, and give the operator the command; never run it yourself, because an issue is public the moment it exists:
   - **Need:** what the solution can't do, in its own terms.
   - **Synthetic repro:** a minimal case.
-  - **Proposed change:** an API sketch or behaviour (the maintainer may choose another design).
+  - **Proposed change:** an API sketch or behaviour (the maintainer may choose another design). If it adds to `commissure.api` or `commissure.testing`, say which bar it meets (Rule of Two, above) and, for internals, the import it replaces.
   - **Meanwhile:** the workaround kept in `recipe/` (Rule of Two), and what it costs.
   - **Core version:** `.agents/commissure/VERSION`.
 

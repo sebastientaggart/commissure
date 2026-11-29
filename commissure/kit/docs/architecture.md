@@ -135,6 +135,6 @@ commissure/kit/        Agent kit copied into every solution: AGENTS.md, docs/, s
 commissure/tools/      License register and report (`commissure licenses`)
 ```
 
-1. **`commissure/` (Core substrate — kept small):** Exposes `commissure/api.py` as the single import surface for recipes. Never names a client, corpus, or business document type.
+1. **`commissure/` (Core substrate — kept small):** Exposes `commissure/api.py` as the single import surface for recipes (and `commissure/testing.py` for solution tests). A new name on either needs a second solution from a different engagement, a recipe or test that would otherwise import an internal, or to be a type an existing export already uses (core's `docs/contributing.md`, "Recipe surface"). Never names a client, corpus, or business document type.
 2. **`commissure/patterns/` (Graduated helpers):** Standalone utilities governed by the **Rule of Two**: helpers start inside a single recipe and graduate here only when a second recipe needs them.
 3. **Solutions (separate projects):** Each solution is its own repository that depends on a released `commissure` (`solutions.md`) and holds `recipe/`, `tests/`, `docs/`, `intake/`, and a local `workspace/`. Its repository at a tag is its release.

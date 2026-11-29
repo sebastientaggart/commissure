@@ -1,7 +1,8 @@
 """The single import surface for recipes.
 
 Recipes import from this module (and optionally `commissure.patterns`), never from
-other core modules or provider SDKs.
+other core modules or provider SDKs. A new name here meets the bar in
+`docs/contributing.md` ("Recipe surface"); `tests/test_api_surface.py` pins `__all__`.
 
     from commissure.api import Stage, RecordEnvelope, Diagnostic
 
