@@ -381,7 +381,7 @@ A verdict is on one result of one run. Any run of a stage writes new results for
 | Stage parameters (`--param`, or new `params=` defaults) | that stage, `params` | carry where values are unchanged | after the next run of any stage registers them |
 | A changed original, re-ingested | its results, `version`; downstream, `input` | checks over `Evidence` do not carry (evidence names the old version); other values carry where unchanged | `inspect` |
 | An upstream stage's rerun that changes what it produced | downstream, `input` | carry where values are unchanged | `inspect` |
-| A core upgrade that changes a parser version (text reparsed into new rows) | nothing, when the text is identical | checks over `Evidence` do not carry after the next rerun: evidence names the text row ([#19](https://github.com/sebastientaggart/commissure/issues/19)) | upgrade notes in `CHANGELOG.md`; once migrated (`prune --dry-run`), `inspect` |
+| A core upgrade that changes a parser version (text reparsed into new rows) | nothing, when the text is identical | checks over `Evidence` carry when bytes, extracted text, span, and page are unchanged; a different quote or page does not | upgrade notes in `CHANGELOG.md`; once migrated (`prune --dry-run`), `inspect` |
 
 A partial rerun (`--limit`) supersedes the subjects it reran; a group or run stage's results change only when its run completes. A deliverable with `reads_review=True` sees each sample's state as `snapshot["status"]` in `ctx.review_report()`; its `lines` cover every sample, so a recipe that should not publish a superseded sample's rate filters on that status itself.
 

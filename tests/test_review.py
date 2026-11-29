@@ -15,8 +15,9 @@ from pathlib import Path
 
 import pytest
 
+from commissure.parse import PARSERS, Parser
 from commissure.recipes import load_recipe
-from commissure.review import _sample_line, _spot_line, client_summary, wilson
+from commissure.review import _hash, _sample_line, _spot_line, client_summary, wilson
 from commissure.workspace import open_workspace
 
 DEMO = Path(__file__).parent / "recipes" / "demo"
@@ -39,9 +40,36 @@ def review(cli, ws_root, *args, recipe=DEMO, reviewer="Pat Reviewer"):
     extra = ["--workspace", str(ws_root)]
     if recipe is not None and args[0] in ("checks", "sample", "next", "spot"):
         extra += ["--recipe", str(recipe)]
-    if reviewer is not None and args[0] in ("sample", "record"):
+    if reviewer is not None and args[0] in ("sample", "record", "carry"):
         extra += ["--reviewer", reviewer]
     return cli("review", *args, *extra, "--json")
+
+
+def cite(cli, ws_root, needle):
+    res = cli(
+        "run", "--step", "cite", "--workspace", str(ws_root), "--recipe", str(DEMO),
+        "--param", f"needle={needle}", "--json",
+    )  # fmt: skip
+    assert res.exit_code == 0, res.output
+    return json.loads(res.stdout)
+
+
+def bump_json_parser(monkeypatch, tag: str) -> None:
+    """A new parser version with the same text: forces a reparse into new extracted_text rows."""
+    orig = PARSERS["json"]
+    monkeypatch.setitem(
+        PARSERS,
+        "json",
+        Parser(
+            orig.name,
+            orig.extensions,
+            orig.fn,
+            orig.modules,
+            orig.libraries,
+            stdlib=orig.stdlib,
+            external=lambda: f"test={tag}",
+        ),
+    )
 
 
 def ok(res):
@@ -530,3 +558,76 @@ def test_client_summary_line_wording_and_empty_review(cli, ws_root, extracted):
     assert "none judged" in partial
     assert "3 pending" in partial
     assert "verdicts by" not in partial
+
+
+def test_evidence_identity_ignores_row_ids_and_ocr_fields():
+    """Row ids and OCR resolution are not part of what a reviewer judged (#19)."""
+    from commissure.review import _hashable_evidence
+
+    base = {
+        "kind": "quote",
+        "locator": "a.json",
+        "start": 0,
+        "end": 5,
+        "page": 1,
+        "text": "hello",
+        "item_version_id": 1,
+        "extracted_text_id": 10,
+        "via_ocr": False,
+        "confidence": None,
+    }
+    same = _hash(_hashable_evidence(base, bytes_hash="b1", text_hash="t1"))
+    altered = {
+        **base,
+        "extracted_text_id": 99,
+        "item_version_id": 2,
+        "via_ocr": True,
+        "confidence": 0.5,
+    }
+    assert same == _hash(_hashable_evidence(altered, bytes_hash="b1", text_hash="t1"))
+    assert same != _hash(
+        _hashable_evidence({**base, "text": "other"}, bytes_hash="b1", text_hash="t1")
+    )
+    assert same != _hash(_hashable_evidence({**base, "start": 1}, bytes_hash="b1", text_hash="t1"))
+    assert same != _hash(_hashable_evidence({**base, "page": 2}, bytes_hash="b1", text_hash="t1"))
+    assert same != _hash(_hashable_evidence(base, bytes_hash="b2", text_hash="t1"))
+    assert same != _hash(_hashable_evidence(base, bytes_hash="b1", text_hash="t2"))
+    # A non-evidence value is hashed as itself (ordinary fields keep today's identity).
+    assert _hash(42) == _hash(42)
+    assert _hash({"amount": 10}) == _hash({"amount": 10})
+
+
+def test_evidence_verdicts_carry_across_a_same_text_reparse(cli, ws_root, extracted, monkeypatch):
+    """A parser-version bump writes new text rows; identical quotes must still carry (#19)."""
+    cite(cli, ws_root, "a")
+    first = ok(review(cli, ws_root, "sample", "--check", "cite:/evidence/*", "--n", "6"))
+    for _ in range(3):
+        instance = ok(review(cli, ws_root, "next", "--sample", str(first["sample_id"])))
+        ok(review(cli, ws_root, "record", str(instance["instance"]["instance_id"]), "correct"))
+
+    bump_json_parser(monkeypatch, "reparse")
+    assert cli("run", "--step", "parse", "--workspace", str(ws_root)).exit_code == 0
+    insp = cli("inspect", "--workspace", str(ws_root), "--recipe", str(DEMO), "--json")
+    assert insp.exit_code == 0, insp.output
+    [ws] = json.loads(insp.stdout)["workspaces"]
+    cite_row = next(r for r in ws["outcomes"] if r["stage"].endswith(".cite"))
+    assert cite_row["input_stale"] == 0  # text_hash unchanged; nothing warns before the rerun
+
+    cite(cli, ws_root, "a")
+    second = ok(review(cli, ws_root, "sample", "--check", "cite:/evidence/*", "--n", "6"))
+    carried = ok(review(cli, ws_root, "carry", str(second["sample_id"])))
+    assert carried == {"sample_id": second["sample_id"], "carried": 3, "conflicting": 0}
+
+
+def test_evidence_verdicts_do_not_carry_to_a_different_quote(cli, ws_root, extracted):
+    """A different span is a different instance even under the same check and subject."""
+    cite(cli, ws_root, "a")
+    first = ok(review(cli, ws_root, "sample", "--check", "cite:/evidence/*", "--n", "6"))
+    for _ in range(3):
+        instance = ok(review(cli, ws_root, "next", "--sample", str(first["sample_id"])))
+        ok(review(cli, ws_root, "record", str(instance["instance"]["instance_id"]), "correct"))
+
+    cite(cli, ws_root, "amount")  # a different span in each item's JSON text
+    second = ok(review(cli, ws_root, "sample", "--check", "cite:/evidence/*", "--n", "6"))
+    carried = ok(review(cli, ws_root, "carry", str(second["sample_id"])))
+    assert carried == {"sample_id": second["sample_id"], "carried": 0, "conflicting": 0}
