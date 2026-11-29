@@ -19,10 +19,19 @@ Then look closer:
 
 ```sh
 uv run commissure inspect --only-errors      # what was set aside, and why
+uv run commissure inspect                    # includes the current graph: comments about topics
 uv run commissure inspect --subject c21.pdf  # one comment: text, outcome, evidence (page 2)
 uv run commissure review checks              # the questions a reviewer answers
 uv run pytest                                # the acceptance gate in AGENTS.md
 ```
+
+Verdicts you record in `/review` live only in `workspace/state.db`, and a rebuilt workspace starts without them. Here they're practice; in a real solution, back them up after every review session, with SQLite's own copy (never `cp`):
+
+```sh
+sqlite3 workspace/state.db ".backup '/path/to/backups/state-$(date +%F).db'"
+```
+
+Restoring, checking a backup, and doing it without the `sqlite3` binary: `.agents/commissure/docs/guide.md`, "Keeping Verdicts".
 
 ## What to read
 

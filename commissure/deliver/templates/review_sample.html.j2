@@ -12,6 +12,11 @@
     <div class="kpi"><strong>{{ sample.pending }}</strong> pending</div>
     <div class="kpi"><strong>{{ sample.rate | pct }}</strong> error rate{% if sample.interval_95 %} ({{ sample.interval_95[0] | pct }} to {{ sample.interval_95[1] | pct }}){% endif %}</div>
   </div>
+  {% if sample.snapshot and sample.snapshot.status == "superseded" %}
+  <p class="review-note"><span class="badge badge-warn">superseded</span> {% if sample.snapshot.superseded_by_run %}Run {{ sample.snapshot.superseded_by_run }} has{% else %}Later runs have{% endif %} replaced {{ sample.snapshot.superseded }} of the {{ sample.snapshot.instances }} results this sample judged, so its rate describes run {{ sample.snapshot_run_id or "-" }}, not the current results. Draw a new sample of this check; instances identical to ones judged here can be carried.</p>
+  {% elif sample.snapshot and sample.snapshot.status == "stale" %}
+  <p class="review-note"><span class="badge badge-warn">stale</span> {{ sample.snapshot.stale }} of the {{ sample.snapshot.instances }} results this sample judged are stale ({{ sample.snapshot.stale_causes | join(", ") }}); the next run of the stage will replace them.</p>
+  {% endif %}
   {% if next_instance %}<p><a role="button" href="/review/instance/{{ next_instance }}">Continue reviewing</a></p>{% endif %}
 </article>
 

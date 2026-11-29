@@ -396,3 +396,96 @@ def test_one_contract_per_solution_and_the_example_shares_its_header():
             "## Working here", "## Purpose", "## Inputs", "## Domain rules",
             "## Quarantine rules", "## Acceptance gate", "## Definition of done",
         ], kind  # fmt: skip
+
+
+def _readme_lines(kind: str, prefix: str) -> list[str]:
+    readme = (TEMPLATES[kind] / "README.md").read_text()
+    return [line for line in readme.splitlines() if line.startswith(prefix)]
+
+
+def test_every_scaffold_readme_tells_the_operator_to_back_up_verdicts():
+    """Verdicts exist only in state.db, and operators read the README, not the kit. 0.4.0
+    dropped the only operator-facing backup section with docs/user-guide.md; this guards it."""
+    for kind in ("project", "example"):
+        readme = (TEMPLATES[kind] / "README.md").read_text()
+        assert _readme_lines(kind, "sqlite3 workspace/state.db \".backup '"), kind
+        assert '"Keeping Verdicts"' in readme, kind
+        assert "never `cp`" in readme or "Never copy a live `state.db` with `cp`" in readme, kind
+    project = (TEMPLATES["project"] / "README.md").read_text()
+    assert "## Back up" in project
+    assert project.index("## Run") < project.index("## Back up") < project.index("## Layout")
+    assert _readme_lines("project", "uv run python -c ")  # the no-sqlite3 fallback
+    assert "To restore, stop `run` and `serve`" in project
+    guide = (KIT / "docs" / "guide.md").read_text()
+    assert "\n## 4. Keeping Verdicts\n" in guide
+
+
+def test_readme_backup_commands_copy_a_live_database_with_its_verdicts(tmp_path):
+    """Runs the README's own lines, as an operator pastes them, while another connection holds
+    the workspace open, so the verdict is still in state.db-wal. The copy alone, moved away from
+    any side file, must pass integrity_check and hold the verdict; a plain copy of state.db
+    without its WAL must not, or the scenario proves nothing."""
+    import sqlite3
+    import sys
+
+    from commissure.testing import Pipeline
+
+    src = tmp_path / "src"
+    src.mkdir()
+    (src / "good.json").write_text(json.dumps({"name": "good", "amount": 10}), encoding="utf-8")
+    run = Pipeline(tmp_path / "workspace", ROOT / "tests" / "recipes" / "demo", reviewer="alice")
+    assert run.ingest(src).exit_code == 0
+    live = tmp_path / "workspace" / "state.db"
+    # A reader attached to the WAL, so the CLI's connections are never the last to close, and
+    # closing them never checkpoints. An unused connection holds no lock and would not do.
+    holder = sqlite3.connect(live)
+    holder.execute("SELECT count(*) FROM sqlite_master").fetchone()
+    try:
+        assert run.parse().exit_code == 0
+        assert run.stage("extract").exit_code == 0
+        assert run.review("sample", "--check", "extract:/amount", "--n", "1").exit_code == 0
+        inst = run.review("next")["instance"]["instance_id"]
+        assert run.review("record", str(inst), "correct").exit_code == 0
+
+        def verdicts(db: Path) -> int:
+            conn = sqlite3.connect(db)
+            try:
+                return conn.execute("SELECT count(*) FROM verdicts").fetchone()[0]
+            except sqlite3.DatabaseError:
+                return 0
+            finally:
+                conn.close()
+
+        naive = tmp_path / "naive"
+        naive.mkdir()
+        shutil.copy(live, naive / "state.db")
+        assert verdicts(live) == 1
+        assert verdicts(naive / "state.db") == 0  # `cp` without the WAL loses the verdict
+
+        py = f'"{sys.executable}"'
+        backups = tmp_path / "backups"
+        backups.mkdir()
+        lines = _readme_lines("project", "uv run python -c ")
+        assert len(lines) == 2, lines  # backup, then check
+        commands = [("python", lines[0].replace("uv run python", py))]
+        if shutil.which("sqlite3"):
+            [cli_line] = _readme_lines("project", "sqlite3 workspace/state.db \".backup '")
+            commands.append(("sqlite3", cli_line.replace("state-$(date +%F)", "state-cli")))
+        for name, line in commands:
+            line = line.replace("/path/to/backups", backups.as_posix())
+            out = subprocess.run(line, shell=True, cwd=tmp_path, capture_output=True, text=True)
+            assert out.returncode == 0, (name, out.stderr)
+            [made] = [p for p in backups.iterdir()]
+            assert made.suffix == ".db", (name, sorted(backups.iterdir()))  # no -wal, no -shm
+            alone = tmp_path / f"alone-{name}"
+            alone.mkdir()
+            made.rename(alone / "state.db")
+            assert verdicts(alone / "state.db") == 1, name
+
+            check = lines[1].replace("uv run python", py)
+            check = check.replace("/path/to/backups/state-<date>.db", f'"{alone / "state.db"}"')
+            out = subprocess.run(check, shell=True, capture_output=True, text=True)
+            assert out.returncode == 0, (name, out.stderr)
+            assert out.stdout.split() == ["ok", "1"], name
+    finally:
+        holder.close()

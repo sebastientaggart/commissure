@@ -3,7 +3,10 @@
 A synthetic recipe written into `tmp_path` and driven through `commissure run`:
 `tag` (item stage) emits a topic entity per item, an item -> topic edge, and an edge
 whose target stays unresolved; `cluster` (group stage) emits one entity owning every
-member and an edge to each member item. Its `mode` param breaks one thing on purpose.
+member and an edge to each member item; `bucket` (group stage, one group per item) emits
+one entity per group; `summary` (run stage) reads the current graph mid-run and emits
+entity -> entity and item -> item edges; `linked` (run stage) builds its rows with
+`patterns.currency.graph_rows`. Each `mode` param breaks or varies one thing on purpose.
 """
 
 import json
@@ -21,6 +24,7 @@ RECIPE = textwrap.dedent(
     from pydantic import BaseModel, ConfigDict
 
     from commissure.api import EdgeSpec, EntitySpec, Group, Item, RecordEnvelope, RunContext, Stage
+    from commissure.patterns.currency import Link, Node, graph_rows
 
 
     class Tagged(BaseModel):
@@ -33,24 +37,75 @@ RECIPE = textwrap.dedent(
         size: int
 
 
+    class Summary(BaseModel):
+        model_config = ConfigDict(extra="forbid")
+        topics_seen: list[str]
+        about_seen: int
+
+
     def tag(ctx: RunContext, item: Item):
         mode = ctx.params["mode"]
         stem = item.locator.rsplit(".", 1)[0]
         if mode == "quarantine_a" and stem == "a":
             return RecordEnvelope.quarantined("bad_input")
-        topic = ("topic", f"{stem}-{ctx.params['suffix']}")
+        if mode == "bare":
+            return RecordEnvelope.valid(Tagged(locator=item.locator))
+        key = "shared" if mode == "shared" else f"{stem}-{ctx.params['suffix']}"
+        topic = ("topic", key)
         prov = (item.item_version_id + 1000,) if mode == "bad_prov" else ()
         target = ("topic", "nowhere") if mode == "dangling" else topic
-        return RecordEnvelope.valid(
-            Tagged(locator=item.locator),
-            entities=[EntitySpec(kind=topic[0], key=topic[1], attributes={"stem": stem},
-                                 item_version_ids=prov)],
+        entity = EntitySpec(kind=topic[0], key=topic[1], attributes={"stem": stem},
+                            item_version_ids=prov)
+        graph = dict(
+            entities=[entity, entity] if mode == "dup" else [entity],
             edges=[
                 EdgeSpec(kind="about", source_item_key=item.key, target_entity_key=target),
                 EdgeSpec(kind="cites", source_item_key=item.key,
                          target_unresolved=f"ref {stem}", weight=0.5, evidence="footnote 1"),
             ],
         )
+        if mode == "warn":
+            return RecordEnvelope.warning(Tagged(locator=item.locator), "odd", **graph)
+        return RecordEnvelope.valid(Tagged(locator=item.locator), **graph)
+
+
+    def bucket(ctx: RunContext, group: Group):
+        return RecordEnvelope.valid(
+            Cluster(size=len(group.items)),
+            entities=[EntitySpec(kind="bucket", key=f"{group.key}-{ctx.params['suffix']}",
+                                 item_version_ids=tuple(i.item_version_id for i in group.items))],
+        )
+
+
+    def summary(ctx: RunContext, group: Group):
+        mode = ctx.params["mode"]
+        items = sorted(group.items, key=lambda i: i.locator)
+        owned = () if mode == "no_prov" else tuple(i.item_version_id for i in items)
+        first, second = items[0], items[1]
+        return RecordEnvelope.valid(
+            # Read the current graph from inside a real run (main thread: one run subject).
+            Summary(topics_seen=sorted(e.key for e in ctx.entities(kind="topic")),
+                    about_seen=len(ctx.edges(kind="about"))),
+            entities=[EntitySpec(kind="corpus", key="all", item_version_ids=owned),
+                      EntitySpec(kind="hub", key="x", item_version_ids=owned)],
+            edges=[
+                EdgeSpec(kind="includes", source_entity_key=("corpus", "all"),
+                         target_entity_key=("hub", "x"), item_version_ids=owned),
+                EdgeSpec(kind="next",
+                         source_item_key="item:9999" if mode == "bad_source" else first.key,
+                         target_item_key=second.key,
+                         item_version_ids=(first.item_version_id,)),
+            ],
+        )
+
+
+    def linked(ctx: RunContext, group: Group):
+        items = {i.locator: i for i in group.items}
+        nodes = [Node("R-1", "rule", ("a.txt",)), Node("doc:b", None, ("b.txt",))]
+        links = [Link("amends", "doc:b", "R-1", True, ("b.txt",), "amends R-1"),
+                 Link("cites", "R-1", "R-9", False, ("a.txt",))]
+        entities, edges = graph_rows(nodes, links, items)
+        return RecordEnvelope.valid(Cluster(size=len(items)), entities=entities, edges=edges)
 
 
     def cluster(ctx: RunContext, group: Group):
@@ -75,6 +130,11 @@ RECIPE = textwrap.dedent(
         Stage("tag", tag, schema=Tagged, params={"mode": "ok", "suffix": "v1"}),
         Stage("cluster", cluster, schema=Cluster, subject="group", needs=("tag",),
               group_by=lambda item: "all", params={"mode": "ok"}),
+        Stage("bucket", bucket, schema=Cluster, subject="group", needs=("tag",),
+              group_by=lambda item: item.locator.rsplit(".", 1)[0], params={"suffix": "v1"}),
+        Stage("summary", summary, schema=Summary, subject="run", needs=("tag",),
+              params={"mode": "ok"}),
+        Stage("linked", linked, schema=Cluster, subject="run", needs=("tag",)),
     ]
     """
 )
@@ -99,9 +159,10 @@ def ingested(cli, ws_root, tmp_path):
 
 
 def run(cli, ws_root, recipe, step, *params):
+    """`commissure run --step`; `key=value` arguments are params, anything else a flag."""
     args = ["run", "--step", step, "--workspace", str(ws_root), "--recipe", str(recipe)]
     for p in params:
-        args += ["--param", p]
+        args += ["--param", p] if "=" in p else [p]
     return cli(*args, "--json")
 
 
@@ -337,3 +398,180 @@ def test_inspect_reports_the_current_graph(cli, ws_root, recipe, ingested):
     ]  # fmt: skip
     human = cli("inspect", "--workspace", str(ws_root))
     assert "Current graph (3)" in human.stdout
+
+
+# --- endpoints and provenance beyond item -> entity ----------------------------------
+
+
+def test_a_run_stage_emits_entity_and_item_edges_and_reads_the_graph_mid_run(
+    cli, ws_root, recipe, ingested
+):
+    assert run(cli, ws_root, recipe, "tag").exit_code == 0
+    assert run(cli, ws_root, recipe, "summary").exit_code == 0
+    ids = item_ids(ws_root)
+    (a_item, a_ver), (b_item, b_ver) = ids["a.txt"], ids["b.txt"]
+
+    ents, eds = current(ws_root)
+    corpus = {(e.kind, e.key): e for e in ents}[("corpus", "all")]
+    assert (corpus.subject_key, corpus.item_version_ids) == ("run", tuple(sorted((a_ver, b_ver))))
+    [includes] = [e for e in eds if e.kind == "includes"]
+    assert (includes.source_entity_key, includes.target_entity_key) == (
+        ("corpus", "all"),
+        ("hub", "x"),
+    )
+    assert includes.source_item_key is includes.target_item_key is None
+    [nxt] = [e for e in eds if e.kind == "next"]
+    assert (nxt.source_item_key, nxt.target_item_key) == (f"item:{a_item}", f"item:{b_item}")
+    assert nxt.source_entity_key is nxt.target_entity_key is None
+    assert nxt.item_version_ids == (a_ver,)
+
+    # The stage read the upstream stage's current graph through ctx while it ran.
+    [payload] = q(
+        ws_root,
+        "SELECT r.payload FROM current_outcomes co JOIN records r ON r.id = co.record_id"
+        " WHERE co.stage = 'graphrecipe.summary'",
+    )
+    assert json.loads(payload["payload"]) == {"topics_seen": ["a-v1", "b-v1"], "about_seen": 2}
+
+
+@pytest.mark.parametrize(
+    ("step", "mode", "message"),
+    [
+        ("summary", "no_prov", "entity ('corpus', 'all') names no item version"),
+        ("summary", "bad_source", "edge source item:9999 names no item in this workspace"),
+        ("tag", "dup", "appears twice in one envelope"),
+    ],
+)
+def test_run_stage_provenance_unknown_sources_and_duplicates_fail_closed(
+    cli, ws_root, recipe, ingested, step, mode, message
+):
+    if step == "summary":
+        assert run(cli, ws_root, recipe, "tag").exit_code == 0
+    before = q(ws_root, "SELECT count(*) AS n FROM entities")[0]["n"]
+    res = run(cli, ws_root, recipe, step, f"mode={mode}")
+    assert res.exit_code == 1, res.output
+    [failed] = q(ws_root, "SELECT * FROM runs WHERE step = ?", f"graphrecipe.{step}")[-1:]
+    assert failed["status"] == "failed"
+    assert message in failed["error"]
+    assert q(ws_root, "SELECT count(*) AS n FROM entities")[0]["n"] == before
+
+
+def test_a_warning_outcome_keeps_its_graph(cli, ws_root, recipe, ingested):
+    assert run(cli, ws_root, recipe, "tag", "mode=warn").exit_code == 0
+    ents, eds = current(ws_root)
+    assert sorted(e.key for e in ents) == ["a-v1", "b-v1"]
+    assert len(eds) == 4
+    outcomes = q(
+        ws_root,
+        "SELECT DISTINCT co.outcome FROM current_entities ce"
+        " JOIN current_outcomes co ON co.outcome_id = ce.outcome_id",
+    )
+    assert outcomes == [{"outcome": "warning"}]
+
+
+def test_currency_graph_rows_pass_core_indexing(cli, ws_root, recipe, ingested):
+    """`patterns.currency.graph_rows` output is what core accepts from a run stage."""
+    assert run(cli, ws_root, recipe, "tag").exit_code == 0
+    assert run(cli, ws_root, recipe, "linked").exit_code == 0, "core refused graph_rows output"
+    ids = item_ids(ws_root)
+    (_, a_ver), (b_item, b_ver) = ids["a.txt"], ids["b.txt"]
+    ws = open_workspace(ws_root)
+    try:
+        [rule] = entities(ws.conn, kind="rule")
+        [amends] = edges(ws.conn, kind="amends")
+        [cites] = edges(ws.conn, kind="cites", source_key=("rule", "R-1"))
+    finally:
+        ws.close()
+    assert (rule.key, rule.item_version_ids, rule.subject_key) == ("R-1", (a_ver,), "run")
+    assert (amends.source_item_key, amends.target_entity_key) == (f"item:{b_item}", ("rule", "R-1"))
+    assert (amends.item_version_ids, amends.evidence) == ((b_ver,), "amends R-1")
+    assert (cites.target_unresolved, cites.item_version_ids) == ("R-9", (a_ver,))
+
+
+# --- supersession and staleness ------------------------------------------------------
+
+
+def test_subjects_sharing_a_natural_key_keep_their_own_rows(cli, ws_root, recipe, ingested):
+    assert run(cli, ws_root, recipe, "tag", "mode=shared").exit_code == 0
+    a_item, b_item = item_ids(ws_root)["a.txt"][0], item_ids(ws_root)["b.txt"][0]
+    ws = open_workspace(ws_root)
+    try:
+        shared = entities(ws.conn, kind="topic", key="shared")
+        assert sorted(e.subject_key for e in shared) == [f"item:{a_item}", f"item:{b_item}"]
+        assert len(edges(ws.conn, kind="about", target_key=("topic", "shared"))) == 2
+    finally:
+        ws.close()
+    before = {e.subject_key: e.outcome_id for e in shared}
+
+    # A run cut to one subject replaces that subject's row only; the other stays current.
+    res = run(cli, ws_root, recipe, "tag", "mode=shared", "--limit", "1")
+    assert res.exit_code == 0, res.output
+    after = {e.subject_key: e.outcome_id for e in current(ws_root)[0]}
+    assert set(after) == set(before)
+    assert sorted(after[k] == before[k] for k in after) == [False, True]
+
+
+def test_a_rerun_with_an_empty_graph_clears_the_previous_one(cli, ws_root, recipe, ingested):
+    assert run(cli, ws_root, recipe, "tag").exit_code == 0
+    assert current(ws_root) != ([], [])
+    assert run(cli, ws_root, recipe, "tag", "mode=bare").exit_code == 0
+    assert current(ws_root) == ([], [])
+    # The payloads are still current: only the graph went away.
+    assert len(q(ws_root, "SELECT 1 FROM current_outcomes WHERE stage = 'graphrecipe.tag'")) == 2
+
+
+def test_graph_rows_report_version_and_code_staleness(cli, ws_root, recipe, ingested):
+    assert run(cli, ws_root, recipe, "tag").exit_code == 0
+    a_item = item_ids(ws_root)["a.txt"][0]
+
+    # A changed original, not yet rerun: a's rows describe a version that is gone.
+    (ingested / "a.txt").write_text("changed text of a", encoding="utf-8")
+    assert cli.ingest(ws_root, ingested)[0] == 0
+    ents, eds = current(ws_root)
+    assert {e.key: e.stale for e in ents} == {"a-v1": True, "b-v1": False}
+    assert {e.stale for e in eds if e.source_item_key == f"item:{a_item}"} == {True}
+    assert {e.stale for e in eds if e.source_item_key != f"item:{a_item}"} == {False}
+
+    # Changed stage code: every row the old code emitted is stale once the stage is known.
+    assert run(cli, ws_root, recipe, "tag").exit_code == 0
+    assert not any(e.stale for e in current(ws_root)[0])
+    (recipe / "recipe.py").write_text(
+        RECIPE.replace('"stem": stem}', '"stem": stem, "v": 2}'), encoding="utf-8"
+    )
+    assert run(cli, ws_root, recipe, "bucket").exit_code == 0  # registers the new tag code
+    assert {e.stale for e in current(ws_root)[0] if e.kind == "topic"} == {True}
+
+
+def test_a_removed_original_drops_its_graph_and_stales_what_consumed_it(
+    cli, ws_root, recipe, ingested
+):
+    assert run(cli, ws_root, recipe, "tag").exit_code == 0
+    assert run(cli, ws_root, recipe, "cluster").exit_code == 0
+    a_item = item_ids(ws_root)["a.txt"][0]
+    (ingested / "a.txt").unlink()
+    assert cli.ingest(ws_root, ingested)[0] == 0
+
+    ents, eds = current(ws_root)
+    assert sorted(e.key for e in ents if e.kind == "topic") == ["b-v1"]
+    assert [e for e in eds if e.source_item_key == f"item:{a_item}"] == []
+    # The group snapshot still names the removed item, and says it is out of date.
+    [cluster] = [e for e in ents if e.kind == "cluster"]
+    assert cluster.stale
+    assert {e.stale for e in eds if e.kind == "contains"} == {True}
+
+
+def test_an_unfinished_group_run_does_not_replace_the_current_graph(cli, ws_root, recipe, ingested):
+    assert run(cli, ws_root, recipe, "tag").exit_code == 0
+    assert run(cli, ws_root, recipe, "bucket").exit_code == 0
+
+    def buckets():
+        return sorted(e.key for e in current(ws_root)[0] if e.kind == "bucket")
+
+    assert buckets() == ["a-v1", "b-v1"]
+    res = run(cli, ws_root, recipe, "bucket", "suffix=v2", "--limit", "1")
+    assert res.exit_code == 0, res.output
+    assert json.loads(res.stdout)["remaining"] == 1
+    assert buckets() == ["a-v1", "b-v1"]  # a half-written snapshot is not the current one
+    res = run(cli, ws_root, recipe, "bucket", "suffix=v2")
+    assert json.loads(res.stdout)["resumed_run_id"] is not None
+    assert buckets() == ["a-v2", "b-v2"]

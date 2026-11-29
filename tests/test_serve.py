@@ -1205,6 +1205,84 @@ INTERFACE = Interface(title="Graph Console", render=render_ui, actions={"seed": 
         assert f"render {expected}" in page
 
 
+def test_interface_graph_reads_follow_supersession_and_report_staleness(cli, tmp_path):
+    """A render sees only the current graph: a rerun replaces it, a changed original shows
+    as stale, and an item endpoint filters by the record's own subject key."""
+    sol = tmp_path / "solution"
+    recipe_dir = sol / "recipe"
+    recipe_dir.mkdir(parents=True)
+    (recipe_dir / "recipe.py").write_text(
+        """from __future__ import annotations
+
+import html
+from pydantic import BaseModel, ConfigDict
+
+from commissure.api import (
+    EdgeSpec, EntitySpec, Interface, InterfaceView, Item, RecordEnvelope, RunContext, Stage,
+)
+
+
+class Tagged(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    locator: str
+
+
+def tag(ctx: RunContext, item: Item):
+    key = item.locator.rsplit(".", 1)[0] + "-" + ctx.params["suffix"]
+    return RecordEnvelope.valid(
+        Tagged(locator=item.locator),
+        entities=[EntitySpec(kind="topic", key=key)],
+        edges=[EdgeSpec(kind="about", source_item_key=item.key, target_entity_key=("topic", key))],
+    )
+
+
+def render_ui(view: InterfaceView) -> str:
+    topics = ",".join(
+        f"{e.key}{'*' if e.stale else ''}" for e in sorted(view.entities(), key=lambda e: e.key)
+    )
+    by_record = ",".join(
+        f"{r.payload.locator}>{e.target_entity_key[1]}"
+        for r in sorted(view.records("tag"), key=lambda r: r.payload.locator)
+        for e in view.edges(kind="about", source_key=r.subject_key)
+    )
+    return f'<p id="graph">topics={html.escape(topics)} about={html.escape(by_record)}</p>'
+
+
+STAGES = [Stage("tag", tag, schema=Tagged, params={"suffix": "v1"})]
+
+INTERFACE = Interface(title="Graph Console", render=render_ui)
+""",
+        encoding="utf-8",
+    )
+    src = tmp_path / "src"
+    src.mkdir()
+    for stem in ("a", "b"):
+        (src / f"{stem}.txt").write_text(f"text of {stem}", encoding="utf-8")
+    ws_root = sol / "workspace"
+
+    def tag(*params: str) -> None:
+        args = ["run", "--step", "tag", "--workspace", str(ws_root), "--recipe", str(recipe_dir)]
+        for param in params:
+            args += ["--param", param]
+        assert cli(*args).exit_code == 0
+
+    assert cli.ingest(ws_root, src)[0] == 0
+    tag()
+    with _running_server(InterfaceApp(ws_root, recipe_dir)) as base_url:
+
+        def graph() -> str:
+            _, _, body = _http_request(f"{base_url}/")
+            page = body.decode("utf-8")
+            return page[page.index('<p id="graph">') :].split("</p>", 1)[0]
+
+        assert graph().endswith("topics=a-v1,b-v1 about=a.txt&gt;a-v1,b.txt&gt;b-v1")
+        tag("suffix=v2")
+        assert graph().endswith("topics=a-v2,b-v2 about=a.txt&gt;a-v2,b.txt&gt;b-v2")
+        (src / "a.txt").write_text("changed text of a", encoding="utf-8")
+        assert cli.ingest(ws_root, src)[0] == 0
+        assert graph().endswith("topics=a-v2*,b-v2 about=a.txt&gt;a-v2,b.txt&gt;b-v2")
+
+
 def test_interface_render_reads_get_query_and_actions_render_without_it(tmp_path):
     """`InterfaceView.query` carries the page request's GET parameters (last value per name);
     a render after an action has none, so it cannot be mistaken for recipe state."""

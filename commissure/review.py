@@ -38,6 +38,12 @@ from rich.markup import escape
 from rich.table import Table
 
 from commissure.inspect import _item_detail, _subject_evidence, _subject_item_versions
+from commissure.staleness import (
+    describe_sample_state,
+    describe_staleness,
+    sample_states,
+    stage_staleness,
+)
 from commissure.workspace import (
     BLOBS_DIR,
     DB_NAME,
@@ -45,6 +51,7 @@ from commissure.workspace import (
     BlobStore,
     WorkspaceError,
     connect,
+    schema_mismatch,
     transaction,
     utc_now,
 )
@@ -232,9 +239,18 @@ def population(conn: sqlite3.Connection, recipe: Recipe | None, check_id: str) -
         or r["input_stale"]
     ]
     if stale:
+        causes = describe_staleness(
+            stage_staleness(
+                conn,
+                full,
+                current_fp=current_fp,
+                current_manifest=recipe.stage_manifests.get(short),
+                records_only=True,
+            )
+        )
         raise ReviewError(
-            f"{len(stale)} of {len(rows)} current records of {short} are stale (code, params,"
-            f" item version, or input changed); rerun --step {short} before sampling"
+            f"{len(stale)} of {len(rows)} current records of {short} are stale: {causes};"
+            f" rerun --step {short} before sampling"
         )
     out = []
     for r in rows:
@@ -265,10 +281,7 @@ def open_for_review(root: Path) -> sqlite3.Connection:
     version = conn.execute("PRAGMA user_version").fetchone()[0]
     if version != len(MIGRATIONS):
         conn.close()
-        raise WorkspaceError(
-            f"{root}: schema version {version}, this code expects {len(MIGRATIONS)};"
-            " run a stage once to migrate"
-        )
+        raise WorkspaceError(schema_mismatch(root, version, "review"))
     return conn
 
 
@@ -594,12 +607,16 @@ def wilson(wrong: int, judged: int, z: float = Z95) -> tuple[float, float] | Non
     return max(0.0, centre - half), min(1.0, centre + half)
 
 
-def report(conn: sqlite3.Connection) -> dict[str, Any]:
+def report(conn: sqlite3.Connection, recipe: Recipe | None = None) -> dict[str, Any]:
     """Per sample: counts from the latest verdict per instance, rate, Wilson 95% interval.
 
     The rate is wrong / (correct + wrong); `unclear` and pending instances are reported and
     kept out of it. Spot checks are counted per check, separately, and never rated.
+    `snapshot` says whether the sampled outcomes are still current (`staleness.
+    sample_states`): a superseded sample's rate describes the run it was drawn from, not
+    the current results. Code is compared with `recipe` when given.
     """
+    states = sample_states(conn, recipe)
     samples = []
     for s in conn.execute("SELECT * FROM review_samples ORDER BY id").fetchall():
         counts = _answer_counts(conn, "i.sample_id = ?", (s["id"],))
@@ -613,6 +630,7 @@ def report(conn: sqlite3.Connection) -> dict[str, Any]:
                 "census": s["n"] == s["population"],
                 "rate": counts["wrong"] / judged if judged else None,
                 "interval_95": list(interval) if interval else None,
+                "snapshot": states.get(s["id"]),
             }
         )
     spot_checks = []
@@ -629,6 +647,9 @@ def client_summary(conn: sqlite3.Connection) -> dict[str, Any]:
 
     Frozen at plan time into a stage's input fingerprint when `reads_review=True`. Notes
     stay out; they are not published. An empty review has no lines and invents no rate.
+    Each sample keeps `snapshot` (`report`); lines are written for every sample, so a
+    recipe that should not publish a superseded sample's rate filters on
+    `snapshot["status"]` itself.
     """
     rep = report(conn)
     samples = []
@@ -774,7 +795,7 @@ def render_instance(console: Console, d: dict[str, Any]) -> None:
 def render_report(console: Console, rep: dict[str, Any]) -> None:
     table = Table(
         "sample", "check", "run", "seed", "pop", "n", "correct", "wrong", "unclear", "pending",
-        "rate", "95% interval", title="Samples", title_justify="left",
+        "rate", "95% interval", "snapshot", title="Samples", title_justify="left",
     )  # fmt: skip
     for s in rep["samples"]:
         rate = "-" if s["rate"] is None else f"{s['rate']:.1%}"
@@ -786,6 +807,7 @@ def render_report(console: Console, rep: dict[str, Any]) -> None:
                 for x in (
                     s["id"], s["check_id"], s["snapshot_run_id"], s["seed"], s["population"],
                     s["n"], s["correct"], s["wrong"], s["unclear"], s["pending"], rate, interval,
+                    describe_sample_state(s.get("snapshot")),
                 )
             )
         )  # fmt: skip

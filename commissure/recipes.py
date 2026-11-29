@@ -152,6 +152,7 @@ class Recipe:
     stage_fps: dict[str, str]
     interface: Interface | None = None
     limits: Limits | None = None
+    stage_manifests: dict[str, dict[str, Any]] = field(default_factory=dict)
 
     def stage_name(self, stage: str) -> str:
         return f"{self.name}.{stage}"
@@ -294,7 +295,8 @@ def _inline_from_recipe_py(folder: Path, objs: tuple[Any, ...]) -> tuple[list[st
     return [seg for _, seg in sorted(segments)], extra_roots
 
 
-def stage_fingerprint(folder: Path, stage: Stage) -> str:
+def _stage_inputs(folder: Path, stage: Stage) -> tuple[dict[str, Any], list[Path]]:
+    """The declaration and the files a stage's fingerprint covers."""
     recipe_py = (folder / "recipe.py").resolve()
     objs = (stage.fn, stage.schema, stage.group_by, stage.gate)
     roots = [p for p in map(_source, objs) if p and p.resolve() != recipe_py]
@@ -322,9 +324,38 @@ def stage_fingerprint(folder: Path, stage: Stage) -> str:
     files = sorted(
         set(import_closure(folder, roots)) | {(folder / a).resolve() for a in stage.assets}
     )
+    return declaration, files
+
+
+def stage_fingerprint(folder: Path, stage: Stage) -> str:
+    declaration, files = _stage_inputs(folder, stage)
     h = hashlib.sha256(canonical(declaration).encode())
     h.update(_hash_files(files, folder).encode())
     return h.hexdigest()[:16]
+
+
+def stage_manifest(folder: Path, stage: Stage) -> dict[str, Any]:
+    """What `stage_fingerprint` covered, part by part, so a later fingerprint that differs
+    can say which part changed: a hash of the declaration (without code defined in
+    `recipe.py`), of that inline code, and of each file by its recipe-relative path.
+
+    Hashes are of bytes, as the fingerprint is: a comment, an import order, or a format
+    change counts. Recorded on every recipe run (`runs.stage_manifest`); a label, never a
+    cache key, like the fingerprint itself.
+    """
+    declaration, files = _stage_inputs(folder, stage)
+    inline = declaration.pop("inline", None)
+    root = folder.resolve()
+    return {
+        "declaration": _fp(declaration)[:16],
+        "inline": _fp(inline)[:16] if inline else None,
+        "files": {
+            p.resolve().relative_to(root).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()[
+                :16
+            ]
+            for p in files
+        },
+    }
 
 
 def _check(stages: list[Any], folder: Path) -> dict[str, Stage]:
@@ -465,6 +496,7 @@ def load_recipe(path: Path) -> Recipe:
             stage_fps={n: stage_fingerprint(folder, s) for n, s in stages.items()},
             interface=interface,
             limits=limits,
+            stage_manifests={n: stage_manifest(folder, s) for n, s in stages.items()},
         )
 
 
@@ -867,6 +899,7 @@ def recipe_plan(
         store=store,
         after_outcome=index_outcome,
         recipe_fp=recipe.fingerprint,
+        stage_manifest=recipe.stage_manifests.get(name),
         allow_empty=allow_empty or stage.allow_empty,
         allow_nothing_attempted=stage.allow_nothing_attempted,
         fail_if_all_quarantined=stage.fail_if_all_quarantined,

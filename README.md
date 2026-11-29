@@ -16,10 +16,15 @@
 
 Teams have to read, cross-check, and summarize thousands of public comments, policy memos, or client documents without missing unreadable scans or losing track of where a claim came from. Spreadsheets are too slow, chat tools guess and cannot cite exact passages at scale, and one-off scripts fail silently on bad files.
 
+## Who it's for
+
+Engagements that need audit-grade document work: findings that hold up when someone checks them, because each one cites its page and passage and a reviewer's random sample measures how often they are wrong. The engagement funds a developer who builds its solution with a coding agent; after that it runs without one, privately, on a single machine you control.
+
 ## What makes it different
 
 - **Machine-checked citations:** Every result points at the exact page and passage in the original file. Commissure verifies every span against the extracted text before saving it and sets unreadable pages aside for local OCR or human review.
 - **Human sampling and error rates:** Reviewers grade a seeded random sample of results against the originals side by side, producing a statistical error rate published with the findings.
+- **Connected findings:** Stages also record how results connect: which comments raise which topic, which rule replaced which, each link traced to the files it came from and rebuilt with every run. A link's proof is the cited passage in the result it belongs to, so the graph adds navigation, never unchecked claims.
 - **Offline on local hardware:** Runs on one machine in SQLite. Documents and sensitive data stay local unless a stage explicitly enables a remote model.
 - **One solution per client:** Each solution is its own small project and repository; a client receives only theirs, with Commissure pinned in its lock file.
 
@@ -29,9 +34,10 @@ Versioned rules ([`commissure/kit/AGENTS.md`](commissure/kit/AGENTS.md)) and wor
 
 ## When not to use it
 
-- **Not a hosted cloud service:** Runs where you install it; unattended runs use the OS scheduler.
-- **Not unsupervised AI:** Produces cited evidence for people to judge rather than making policy decisions on its own.
-- **Not a no-code builder:** Building a new solution requires a developer with an agent; running an existing solution does not.
+- **Not hosted SaaS:** Runs on the machine you install it on; unattended runs use the OS scheduler.
+- **Not a multi-user server:** `commissure serve` is one solution for one person on their own machine, with no login. Sharing it across people or solutions is your own infrastructure's job.
+- **Not unsupervised decision AI:** Produces cited evidence for people to judge, never decisions on its own.
+- **Not a no-code builder:** Building a new solution takes a developer working with a coding agent; running an existing one does not.
 
 ---
 
@@ -62,7 +68,7 @@ Put documents in `intake/<batch>/`, describe the job in `docs/notes.md`, and ope
 
 - **[Solution Developer Guide](commissure/kit/docs/solutions.md):** The lifecycle from the example to a release, operator vs. agent responsibilities, `recipe/tools/` fetchers, `intake/` curation, and roles.
 - **[Operator & Recipe Reference](commissure/kit/docs/guide.md):** Solution layout, recipe authoring, CLI reference, graph entities/edges, review commands, releasing, and OCR setup.
-- **[Architecture & Core Concepts](commissure/kit/docs/architecture.md):** Workspaces, source vs. parser drift, readability gates, stage staleness, `Evidence`, and `Review`.
+- **[Architecture & Core Concepts](commissure/kit/docs/architecture.md):** Workspaces, source vs. parser drift, readability gates, stage staleness, `Evidence`, `Review`, and the graph of entities and edges.
 - **[Rules for Recipe Authors](commissure/kit/AGENTS.md):** Vocabulary and the invariants every recipe follows.
 - **[Contributing to Core](docs/contributing.md):** Setup, working with coding agents on `commissure/`, verification order, and how changes reach `dev`.
 

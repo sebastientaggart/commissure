@@ -94,7 +94,8 @@ def test_example_solution_runs_with_pipeline_and_records_match_cli(tmp_path):
     assert "unreadable_pages" in parse_records["c23-scan.pdf"].codes
 
 
-def test_group_records_and_review_subcommands(tmp_path):
+def test_group_records_and_review_subcommands(tmp_path, monkeypatch):
+    monkeypatch.delenv("COMMISSURE_REVIEWER", raising=False)  # .review() must supply it
     src = tmp_path / "src"
     src.mkdir()
     (src / "good.json").write_text(json.dumps({"name": "good", "amount": 10}), encoding="utf-8")
@@ -143,6 +144,15 @@ def test_group_records_and_review_subcommands(tmp_path):
     assert rep.exit_code == 0
     assert rep["samples"][0]["correct"] == 1
     assert rep["samples"][0]["reviewer"] == "alice"
+    assert rep["samples"][0]["snapshot"]["status"] == "current"
+
+    # After a rerun the sample is superseded; carry brings the verdict to a new sample.
+    assert run.stage("extract").exit_code == 0
+    assert run.review("report")["samples"][0]["snapshot"]["status"] == "superseded"
+    census = run.review("sample", "--check", "extract:/amount", "--n", "2", "--seed", "1")
+    carried = run.review("carry", str(census["sample_id"]))
+    assert carried.exit_code == 0, carried
+    assert (carried["carried"], carried["conflicting"]) == (1, 0)
 
 
 def test_failing_stage_exit_code_reaches_the_test(tmp_path):

@@ -18,11 +18,11 @@ A solution is a project of its own: a git repository with a `pyproject.toml` tha
    - **Agent:** Builds one stage (or `INTERFACE`) at a time in `recipe/`, tests on a slice, adds proven-to-fail tests in `tests/`, updates the README's run commands, and stops.
    - **Operator / SME:** Inspects outputs, grades random samples in `/review` (`commissure serve` or `commissure review`), and approves the next stage.
 5. **Upgrade core**
-   - **Agent:** `uv lock --upgrade-package commissure && uv sync`, then `uv run commissure agent-kit` (replaces `.agents/commissure/` with the new version's rules, docs, and skills). Reads every **Upgrading** entry in core's `CHANGELOG.md` since the old version and acts on those that apply, then runs `uv run pytest`.
+   - **Agent:** `uv lock --upgrade-package commissure && uv sync`, then `uv run commissure agent-kit` (replaces `.agents/commissure/` with the new version's rules, docs, and skills). Reads every **Upgrading** entry in core's `CHANGELOG.md` since the old version and acts on those that apply, then runs `uv run pytest`, then (after a backup, if the release adds a schema migration) `uv run commissure prune --dry-run` to migrate without running a stage, then `uv run commissure inspect`, and reports any stage the upgrade made stale and the verdicts its next run would supersede (`guide.md`, "What Invalidates Review Work").
    - **Operator:** Reviews the diff (`uv.lock`, `.agents/commissure/`, the recipe changes) and commits.
 6. **Release**
    - **Agent:** Proposes the `version` bump in `pyproject.toml` and the client-facing `CHANGELOG.md` entry, and runs `uv run pytest`.
-   - **Operator:** Commits, tags `v<version>`, and pushes or hands the client the repository at that tag (`guide.md`, Section 5).
+   - **Operator:** Commits, tags `v<version>`, and pushes or hands the client the repository at that tag (`guide.md`, "Releasing a Solution").
 
 A core bug or a missing core feature is never patched in the solution's `.venv/`: the agent stops and drafts an upstream request ([`AGENTS.md`](../AGENTS.md), Boundaries). A contributor with a core checkout can try an unreleased core change against a solution without touching its lock: `uv run --with-editable ../commissure pytest` from the solution.
 

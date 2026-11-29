@@ -437,3 +437,21 @@ def test_the_tree_escapes_values_and_opens_only_the_path_to_a_mark():
     assert '<details open><summary><span class="jt-key">still</span>' in html
     assert '<details><summary><span class="jt-key">b</span>' in html
     assert '<span class="jt-null">null</span>' in html and '<span class="jt-lit">3</span>' in html
+
+
+def test_a_superseded_sample_says_so_on_the_index_and_its_page(app, cli):
+    with running(app) as base:
+        assert draw(base, app)[0] == 303
+        sample_id = counts(app, "SELECT max(id) FROM review_samples")
+        assert "superseded" not in page(base, "/review")
+        res = cli(
+            "run", "--step", "cite", "--workspace", str(app.workspace_root),
+            "--recipe", str(app.recipe_path),
+        )  # fmt: skip
+        assert res.exit_code == 0, res.output
+        run_id = counts(app, "SELECT max(id) FROM runs WHERE step LIKE '%.cite'")
+        index = page(base, "/review")
+        assert f"superseded by run {run_id}" in index
+        detail = page(base, f"/review/sample/{sample_id}")
+        assert f"Run {run_id} has replaced" in detail
+        assert "its rate describes run" in detail and "can be carried" in detail

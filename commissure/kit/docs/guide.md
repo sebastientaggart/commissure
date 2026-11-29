@@ -1,6 +1,6 @@
 # Operator & Recipe Guide
 
-This guide covers how to start a solution, write a recipe, run the CLI workflow, inspect and review results, and release a solution.
+This guide covers how to start a solution, write a recipe, run the CLI workflow, inspect and review results, keep the verdicts reviewers record, and release a solution.
 
 ---
 
@@ -183,6 +183,8 @@ Deterministic exit codes apply across all commands:
 # 0. Start a new solution
 uvx commissure new <dir> --json
 cd <dir> && uv sync
+#    Verdicts recorded later exist only in workspace/state.db: plan their backup now
+#    (section 4, "Keeping Verdicts").
 
 # 1. Stateless structural reconnaissance on raw files (requires no workspace)
 uv run commissure probe intake/<batch> --json
@@ -220,7 +222,9 @@ uv run commissure run --step consolidate --json
 `commissure inspect` opens `state.db` read-only without taking the workspace lock or running migrations, so it can run while `commissure run` is active:
 
 ```sh
-# High-level workspace summary (sources, roles, runs, staleness, drift, issues, LLM calls)
+# High-level workspace summary (sources, roles, runs, staleness, review exposure, drift,
+# issues, LLM calls). In a solution folder, or with --recipe, staleness compares the
+# recipe on disk, so an edit shows before any run.
 uv run commissure inspect --json
 
 # Compare multiple workspaces side by side
@@ -233,6 +237,8 @@ uv run commissure inspect --subject "report-2026.pdf"
 # Inspect a single cached LLM request and raw response
 uv run commissure inspect --call 14
 ```
+
+"Review exposure" lists, per stage, how many current results are stale and why (`code 21 (recipe/extract.py changed), params 2`), the samples drawn from them, and how many verdicts the next run of the stage supersedes. Read it before rerunning a stage someone has reviewed (section 3, "What Invalidates Review Work").
 
 `--subject` displays every run that touched the subject, whether the original source file still matches the ingested blob, `#page=N` file links for parse diagnostics, extracted text per parser, current record payloads, and resolved `evidence_review` spans with surrounding context and OCR trust.
 
@@ -255,7 +261,7 @@ Hits return locator, parser, page, and character offsets. Stages can also call `
 Because a parser's version includes a hash of its source code and library versions, upgrading core or editing a parser causes the next `commissure run --step parse` to store new `extracted_text` rows beside the old ones. To clear superseded `text` and `structure` bodies that are not referenced by any `evidence` row while preserving `parser_version`, `text_hash`, drift classification, and stage staleness:
 
 ```sh
-# 1. Back up workspace/state.db first (see "Keeping Verdicts" below)
+# 1. Back up workspace/state.db first (section 4, "Keeping Verdicts")
 # 2. Preview rows and bytes that would be cleared, by parser
 uv run commissure prune --dry-run --json
 
@@ -280,12 +286,68 @@ return RecordEnvelope.valid(
 )
 ```
 
-An entity endpoint must name an entity in the same envelope; provenance (`item_version_ids`) must name item versions the subject owns: item stages default to their own, and a group or run stage must name at least one member on every entity and edge. Any of these mistakes fails the run. Read the current graph with `ctx.entities(...)` / `ctx.edges(...)` (main thread), or `view.entities(...)`, `view.edges(...)`, and `view.search(...)` in an `INTERFACE` render or action. `commissure inspect` summarizes current entities and edges per stage and kind.
+An entity endpoint must name an entity in the same envelope; provenance (`item_version_ids`) must name item versions the subject owns: item stages default to their own, and a group or run stage must name at least one member on every entity and edge. Any of these mistakes fails the run. Read the current graph with `ctx.entities(...)` / `ctx.edges(...)` (main thread), or `view.entities(...)`, `view.edges(...)`, and `view.search(...)` in an `INTERFACE` render or action. Every row carries `stale` (its outcome is version, code, params, or input stale); a group or run stage's graph changes only when a run of it completes, so a run cut short by `--limit` or an interrupt leaves the previous graph current. `commissure inspect` summarizes current entities and edges per stage and kind.
 
 When the graph is about which authorities are still in effect (instruments that supersede, stay, vacate, or amend each other), use `commissure.patterns.currency` rather than writing the rules again: `resolve_currency` (the latest dated action decides, an undated one never overrides a dated one, a same-day tie goes to the most final verb and is flagged `same_day_actions`, a freshness stamp never outranks an action), `supersession_date`, `merge_claims` (one edge per source, kind, and target, never without evidence), `lineage` and `deciding_actors` (a citation already dead at issuance, dead only after, or undetermined when a date is unknown; never for a document that is itself a deciding actor; with the freshness-stamp trap only where it can mislead), and `graph_rows` (the same graph as `EntitySpec` / `EdgeSpec` rows with provenance). The recipe keeps its own identities, payload schemas, and domain exemptions. `commissure.patterns.legibility(item.structure)` gives an item's page, OCR-page, and unreadable-page counts and mean OCR confidence without reading the structure format directly.
 
+Graph rows carry provenance, not proof: core checks which files a row came from, not its words, and an `EdgeSpec`'s `evidence` is unchecked free text. Keep every link a reader relies on in the payload too, with its `Evidence`, so core checks the span and a `Check` can sample it; the graph row mirrors it for `inspect`, `ctx.edges`, and the interface. The example solution does this at item level: each topic is a `Mention` with checked evidence in the payload and an `about` edge in the graph, and `recipe/interface.py` reads it back ("Comments by topic"): `view.edges(kind="about", target_key=("topic", t))` names the comments, and each edge's `source_item_key` is the `subject_key` of the comment's record, so the quote shown comes from the payload, not the row.
+
+A run stage that merges claims across files with `currency` follows the same shape. The `Evidence` here is copied unchanged from upstream records, which core accepts:
+
+```python
+from datetime import date
+
+from commissure.api import Check, Evidence, Group, RecordEnvelope, RunContext, Stage
+from commissure.patterns.currency import Claim, Link, Node, graph_rows, merge_claims
+from pydantic import BaseModel, ConfigDict
+
+
+class Edge(BaseModel):  # the recipe's own edge schema: MergedEdge.fields() fills it
+    model_config = ConfigDict(extra="forbid")
+    source_key: str
+    source_files: list[str]
+    kind: str
+    target_kind: str
+    target_key: str
+    effective_date: date | None
+    found_by: str
+    evidence: list[Evidence]  # checked by core, sampled by review
+
+
+class Links(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    edges: list[Edge]
+
+
+def links(ctx: RunContext, group: Group) -> RecordEnvelope[Links]:
+    items = {i.locator: i for i in group.items}
+    claims = [  # one per action an upstream stage read, with the quote it rests on
+        Claim(a.source, a.verb, "rule", a.target, (i.locator,), "text", a.evidence, a.date)
+        for i in group.items
+        for a in i.upstream["actions"].actions
+    ]
+    merged = merge_claims(claims, found_by_rank={"text": 0, "metadata": 1})
+    nodes = ...  # Node(key, kind, files) per identity; kind=None for a one-file document
+    rows = [Link(e.kind, e.source_key, e.target_key, True, tuple(e.source_files)) for e in merged]
+    entities, edges = graph_rows(nodes, rows, items)
+    payload = Links(edges=[Edge(**e.fields()) for e in merged])
+    return RecordEnvelope.valid(payload, entities=entities, edges=edges)
+
+
+Stage(
+    "links",
+    links,
+    schema=Links,
+    subject="run",
+    needs=("actions",),
+    checks=(Check("/edges/*/evidence/*", "Does this passage state the recorded action?"),),
+)
+```
+
+`resolve_currency` and `lineage` then read the merged edges to decide which rules are in effect and whether a citation was already dead when made.
+
 ### Reviewing Results (`commissure review` & `commissure serve`)
-Measures empirical accuracy on stage checks and parse page checks (`parse:unreadable_pages`, `parse:ocr_pages`):
+Measures empirical accuracy on stage checks and parse page checks (`parse:unreadable_pages`, `parse:ocr_pages`). Samples and verdicts are human answers that exist only in `workspace/state.db`; back it up after every review session (section 4, "Keeping Verdicts"):
 
 ```sh
 # List declared checks and their current population sizes
@@ -301,9 +363,27 @@ uv run commissure review record 12 correct --reviewer alice --note "Matches tabl
 # Record an ad-hoc spot check (logged, never counted in sample error rates)
 uv run commissure review spot --subject item:26 --check extract:/evidence --pointer /evidence
 
-# View sample error rates and Wilson 95% confidence intervals
+# After a rerun: a new sample, then confirm earlier agreeing verdicts on identical instances
+uv run commissure review carry 13 --reviewer alice
+
+# View sample error rates, Wilson 95% intervals, and whether each sample is still current
 uv run commissure review report --json
 ```
+
+#### What Invalidates Review Work
+A verdict is on one result of one run. Any run of a stage writes new results for every subject it covers, stale or not, so each sample drawn from the old ones becomes **superseded**: `review report`, `/review`, and the run's own output say so, and its rate keeps describing the run it was drawn from. Draw a new sample, then `review carry` (or "Confirm" on `/review`) records the earlier verdicts on identical instances as yours, where they all agree. What makes results stale, and so forces that rerun before you can sample again:
+
+| Change | Stale | Earlier verdicts | See it first |
+|---|---|---|---|
+| Any byte of a recipe file the stage imports or lists in `assets` (a comment, import order, `ruff --fix`, a reformat) | that stage, `code` | carry: values are unchanged | `inspect` names the file |
+| `Stage(...)` declaration, payload schema, or code defined in `recipe.py` | that stage, `code` | carry where values are unchanged | `inspect` says which part |
+| A check's question | nothing | unaffected | |
+| Stage parameters (`--param`, or new `params=` defaults) | that stage, `params` | carry where values are unchanged | after the next run of any stage registers them |
+| A changed original, re-ingested | its results, `version`; downstream, `input` | checks over `Evidence` do not carry (evidence names the old version); other values carry where unchanged | `inspect` |
+| An upstream stage's rerun that changes what it produced | downstream, `input` | carry where values are unchanged | `inspect` |
+| A core upgrade that changes a parser version (text reparsed into new rows) | nothing, when the text is identical | checks over `Evidence` do not carry after the next rerun: evidence names the text row ([#19](https://github.com/sebastientaggart/commissure/issues/19)) | upgrade notes in `CHANGELOG.md`; once migrated (`prune --dry-run`), `inspect` |
+
+A partial rerun (`--limit`) supersedes the subjects it reran; a group or run stage's results change only when its run completes. A deliverable with `reads_review=True` sees each sample's state as `snapshot["status"]` in `ctx.review_report()`; its `lines` cover every sample, so a recipe that should not publish a superseded sample's rate filters on that status itself.
 
 To review in the browser or interact with a recipe's local web `INTERFACE`:
 
@@ -313,29 +393,7 @@ uv run commissure serve --port 8000
 
 Opening `/review` in the browser provides the full sampling and grading workflow side-by-side with the sandboxed original document opened at the cited page and character span.
 
-### Keeping Verdicts
-
-Verdicts are the one original in a workspace. Everything else is rebuilt from `intake/` and the recipe, but samples and verdicts are human answers, and they live only in `workspace/state.db`. A rebuilt workspace starts with an empty verdict log. Commissure does not back them up, for the same reason it does not schedule runs: backups belong to the system owner's tools.
-
-**Back up `state.db` with SQLite's own backup.** It produces a consistent copy even while `run` or `review` is writing:
-
-```sh
-sqlite3 workspace/state.db ".backup '/path/to/backups/state-$(date +%F).db'"
-# or, compacted (refuses to overwrite an existing file):
-sqlite3 workspace/state.db "VACUUM INTO '/path/to/backups/state-$(date +%F).db'"
-```
-
-Never copy a live `state.db` with `cp` or a file-sync tool: committed changes can still sit in `state.db-wal`, and a copy without it is behind or corrupt. Point file-level backup tools (Time Machine, restic, rsync) at the `.backup` output, not at the live database, or use a SQLite replicator such as Litestream for continuous copies. `state.db` alone keeps every verdict; for a full restore without re-ingesting, back up the whole workspace the same way (`blobs/` holds the ingested bytes the review page shows).
-
-To restore, stop `run` and `serve`, move the old `state.db`, `state.db-wal`, and `state.db-shm` aside, and copy the backup in as `workspace/state.db`. A leftover `-wal` file beside a restored database can corrupt it.
-
-**Keep a text record in git (optional).** The verdict log is small even when `state.db` is gigabytes, and a dump of it is a readable, diffable record of who judged what:
-
-```sh
-sqlite3 workspace/state.db ".dump review_samples review_instances verdicts" > review/verdicts.sql
-```
-
-The tables are append-only and dump in row order, so each commit's diff is exactly the new samples and verdicts. It contains reviewer names and notes, and a solution's repository is its release, so commit it only where the client may see them. It is a record, not a restore path: its rows refer to this workspace's outcome ids and `item:<id>` subject keys, which a rebuilt workspace assigns differently, and it carries no append-only triggers. Never load it into another workspace; restore from a database backup.
+`serve` binds `127.0.0.1` by default and has no login: reviewer names are whatever people type. Any other `--host` exposes the interface, its actions, and `/review` to everyone who can reach that address. Sharing a solution is the host's job (`AGENTS.md` Section 3): put a proxy with authentication in front, and give each solution its own origin (host or port), never a path prefix, because core's pages use root-relative URLs.
 
 ### Testing a Recipe (`commissure.testing`)
 
@@ -364,13 +422,48 @@ For module-scoped pipelines (`tmp_path_factory`), construct `Pipeline(tmp / "wor
 
 ---
 
-## 4. Working with Coding Agents
+## 4. Keeping Verdicts
+
+Verdicts are the one original in a workspace. Everything else is rebuilt from `intake/` and the recipe, but samples and verdicts are human answers, and they live only in `workspace/state.db`. A rebuilt workspace starts with an empty verdict log. Commissure does not back them up, for the same reason it does not schedule runs: backups belong to the system owner's tools.
+
+**Back up `state.db` with SQLite's own backup.** It produces a consistent copy even while `run` or `review` is writing:
+
+```sh
+sqlite3 workspace/state.db ".backup '/path/to/backups/state-$(date +%F).db'"
+# or, compacted (refuses to overwrite an existing file):
+sqlite3 workspace/state.db "VACUUM INTO '/path/to/backups/state-$(date +%F).db'"
+# or, without the sqlite3 binary (Windows, slim Linux images), Python's own sqlite3 through uv:
+uv run python -c "import sqlite3,sys; d=sqlite3.connect(sys.argv[2]); sqlite3.connect(sys.argv[1]).backup(d); d.close()" workspace/state.db "/path/to/backups/state-$(date +%F).db"
+```
+
+In PowerShell, write `$(Get-Date -Format yyyy-MM-dd)` for `$(date +%F)`. Close the destination as the Python line does: an unclosed one leaves `-wal` and `-shm` files beside the copy. Check each backup before relying on it; it should print `ok` and the live database's verdict count:
+
+```sh
+sqlite3 /path/to/backups/state-<date>.db "PRAGMA integrity_check; SELECT count(*) FROM verdicts;"
+uv run python -c "import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); print(c.execute('PRAGMA integrity_check').fetchone()[0], c.execute('SELECT count(*) FROM verdicts').fetchone()[0])" /path/to/backups/state-<date>.db
+```
+
+Never copy a live `state.db` with `cp` or a file-sync tool: committed changes can still sit in `state.db-wal`, and a copy without it is behind or corrupt. Point file-level backup tools (Time Machine, restic, rsync) at the `.backup` output, not at the live database, or use a SQLite replicator such as Litestream for continuous copies. `state.db` alone keeps every verdict; for a full restore without re-ingesting, copy `blobs/` with any file tool after the `state.db` backup (it holds the ingested bytes the review page shows; blobs are content-addressed, written under a temporary name, and never rewritten, so every blob the backup references is already in place).
+
+To restore, stop `run` and `serve`, move the old `state.db`, `state.db-wal`, and `state.db-shm` aside, and copy the backup in as `workspace/state.db`. A leftover `-wal` file beside a restored database can corrupt it.
+
+**Keep a text record in git (optional).** The verdict log is small even when `state.db` is gigabytes, and a dump of it is a readable, diffable record of who judged what:
+
+```sh
+sqlite3 workspace/state.db ".dump review_samples review_instances verdicts" > review/verdicts.sql
+```
+
+The tables are append-only and dump in row order, so each commit's diff is exactly the new samples and verdicts. It contains reviewer names and notes, and a solution's repository is its release, so commit it only where the client may see them. It is a record, not a restore path: its rows refer to this workspace's outcome ids and `item:<id>` subject keys, which a rebuilt workspace assigns differently, and it carries no append-only triggers. Never load it into another workspace; restore from a database backup.
+
+---
+
+## 5. Working with Coding Agents
 
 See [`solutions.md`](solutions.md) for the step-by-step solution lifecycle (`commissure new`, `investigate-solution`, `build-recipe-stage`, upgrading core, releasing), operator vs. agent responsibilities, `recipe/tools/` fetchers, `intake/` curation, and roles.
 
 ---
 
-## 5. Releasing a Solution
+## 6. Releasing a Solution
 
 A solution's repository at a tag is its release: the client clones it (or receives `git archive` of the tag) and runs `uv sync`, then the commands in its `README.md`. `uv.lock` pins the exact `commissure` version, installed from PyPI.
 
@@ -384,7 +477,7 @@ git commit -am "Release 0.2.0" && git tag v0.2.0
 
 ---
 
-## 6. Optional Tools: Tesseract (OCR), `docx` Extra & Git LFS
+## 7. Optional Tools: Tesseract (OCR), `docx` Extra & Git LFS
 
 ### Pinning Tesseract for OCR
 The `ocr` parser drives a locally installed Tesseract binary (Apache-2.0). Install and pin it so routine OS upgrades do not silently change the `ocr` parser version and mark existing OCR workspaces stale:
