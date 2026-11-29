@@ -14,7 +14,10 @@ instances, and verdicts are append-only; the latest verdict on an instance count
 Only sampled instances count toward a rate. Spot checks (`spot`) are recorded and
 reported, but kept out of every rate, because a hand-picked instance says nothing about
 the population. An earlier verdict on an identical instance (same check, subject,
-pointer or page, and value hash) is shown with the instance and never counted for it.
+pointer or page, and value) is shown with the instance and never counted for it. For a
+check over `Evidence`, identical means the same kind, locator, original bytes, extracted
+text, span, page, and quote — not the text-row id, so a same-text reparse under a new
+parser version still carries.
 
 Writes here skip the workspace lock (`AGENTS.md`, "Human-verifiable results"): they touch
 only the review tables, are append-only, and rely on SQLite's own write locking, so a
@@ -28,7 +31,7 @@ import json
 import math
 import random
 import sqlite3
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -106,6 +109,74 @@ def _canonical(value: Any) -> str:
 
 def _hash(value: Any) -> str:
     return hashlib.sha256(_canonical(value).encode()).hexdigest()
+
+
+def _hashable_evidence(
+    ev: Mapping[str, Any], *, bytes_hash: str, text_hash: str | None
+) -> dict[str, Any]:
+    """What an Evidence value contributes to instance identity.
+
+    Row ids (`item_version_id`, `extracted_text_id`) and OCR resolution (`via_ocr`,
+    `confidence`) are left out: a reparse that reproduces the same text must not change
+    the identity of an identical quote (#19).
+    """
+    return {
+        "kind": ev.get("kind"),
+        "locator": ev.get("locator"),
+        "bytes_hash": bytes_hash,
+        "text_hash": text_hash,
+        "start": ev.get("start"),
+        "end": ev.get("end"),
+        "page": ev.get("page"),
+        "text": ev.get("text"),
+    }
+
+
+def _evidence_meta(conn: sqlite3.Connection, outcome_id: int) -> dict[str, tuple[str, str | None]]:
+    """JSON Pointer → (bytes_hash, text_hash) for every evidence row of the outcome's record."""
+    return {
+        r["pointer"]: (r["bytes_hash"], r["text_hash"])
+        for r in conn.execute(
+            "SELECT e.pointer, v.bytes_hash, t.text_hash"
+            " FROM outcomes o"
+            " JOIN evidence e ON e.record_id = o.record_id"
+            " JOIN item_versions v ON v.id = e.item_version_id"
+            " LEFT JOIN extracted_text t ON t.id = e.extracted_text_id"
+            " WHERE o.id = ?",
+            (outcome_id,),
+        )
+    }
+
+
+def _for_hash(value: Any, pointer: str, meta: Mapping[str, tuple[str, str | None]]) -> Any:
+    """Reduce a payload value for identity hashing; evidence becomes `_hashable_evidence`."""
+    if pointer in meta and isinstance(value, dict):
+        bytes_hash, text_hash = meta[pointer]
+        return _hashable_evidence(value, bytes_hash=bytes_hash, text_hash=text_hash)
+    if isinstance(value, dict):
+        return {k: _for_hash(v, f"{pointer}/{_escape(str(k))}", meta) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_for_hash(v, f"{pointer}/{i}", meta) for i, v in enumerate(value)]
+    return value
+
+
+def _instance_identity(conn: sqlite3.Connection, instance: sqlite3.Row | Mapping[str, Any]) -> str:
+    """Identity of a review instance, recomputed from its outcome so old and new hashes match.
+
+    Parse checks already hash content (kind, page, bytes); their stored `value_hash` stands.
+    Recipe checks recompute so evidence verdicts recorded before the hash change still carry.
+    """
+    if instance["page"] is not None:
+        return instance["value_hash"]
+    row = conn.execute(
+        "SELECT r.payload FROM outcomes o JOIN records r ON r.id = o.record_id WHERE o.id = ?",
+        (instance["outcome_id"],),
+    ).fetchone()
+    if row is None or row["payload"] is None or instance["pointer"] is None:
+        return instance["value_hash"]
+    value = value_at(json.loads(row["payload"]), instance["pointer"])
+    meta = _evidence_meta(conn, instance["outcome_id"])
+    return _hash(_for_hash(value, instance["pointer"], meta))
 
 
 def _unescape(token: str) -> str:
@@ -254,6 +325,7 @@ def population(conn: sqlite3.Connection, recipe: Recipe | None, check_id: str) -
         )
     out = []
     for r in rows:
+        meta = _evidence_meta(conn, r["outcome_id"])
         for pointer, value in match(json.loads(r["payload"]), check["pattern"]):
             out.append(
                 Instance(
@@ -263,7 +335,7 @@ def population(conn: sqlite3.Connection, recipe: Recipe | None, check_id: str) -
                     r["subject_key"],
                     pointer,
                     None,
-                    _hash(value),
+                    _hash(_for_hash(value, pointer, meta)),
                 )
             )
     return out
@@ -515,22 +587,30 @@ def describe(
 
 
 def _earlier_answers(conn: sqlite3.Connection, instance: sqlite3.Row) -> list[sqlite3.Row]:
-    """Latest verdicts on other instances identical to `instance` (check, subject, value)."""
-    return conn.execute(
-        f"SELECT v.id AS verdict_id, v.answer, v.note, v.reviewer, v.created_at,"
-        f" i.sample_id, i.id AS instance_id"
-        f" FROM ({_LATEST}) v JOIN review_instances i ON i.id = v.instance_id"
-        " WHERE i.check_id = ? AND i.subject_key = ? AND i.pointer IS ? AND i.page IS ?"
-        " AND i.value_hash = ? AND i.id != ? ORDER BY v.id",
-        (
-            instance["check_id"],
-            instance["subject_key"],
-            instance["pointer"],
-            instance["page"],
-            instance["value_hash"],
-            instance["id"],
-        ),
-    ).fetchall()
+    """Latest verdicts on other instances identical to `instance` (check, subject, value).
+
+    Identity is recomputed from each outcome's payload so evidence hashed under an older
+    scheme (with text-row ids) still matches an identical quote after a reparse.
+    """
+    target = _instance_identity(conn, instance)
+    return [
+        row
+        for row in conn.execute(
+            f"SELECT v.id AS verdict_id, v.answer, v.note, v.reviewer, v.created_at,"
+            f" i.sample_id, i.id AS instance_id, i.outcome_id, i.pointer, i.page, i.value_hash"
+            f" FROM ({_LATEST}) v JOIN review_instances i ON i.id = v.instance_id"
+            " WHERE i.check_id = ? AND i.subject_key = ? AND i.pointer IS ? AND i.page IS ?"
+            " AND i.id != ? ORDER BY v.id",
+            (
+                instance["check_id"],
+                instance["subject_key"],
+                instance["pointer"],
+                instance["page"],
+                instance["id"],
+            ),
+        ).fetchall()
+        if _instance_identity(conn, row) == target
+    ]
 
 
 def sample_instances(conn: sqlite3.Connection, sample_id: int) -> list[dict[str, Any]]:

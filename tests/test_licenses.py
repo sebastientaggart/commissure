@@ -62,7 +62,7 @@ def test_installed_components_satisfy_the_register() -> None:
         "htmx.org",
         "chart.js",
         "cytoscape",
-        "@picocss/pico",
+        "source-sans-3",
     }
 
 
@@ -157,10 +157,16 @@ def test_unlisted_static_file_fails(register: dict, static: Path) -> None:
 def test_changed_vendored_file_fails(register: dict, static: Path) -> None:
     with (static / "htmx.min.js").open("a", encoding="utf-8") as f:
         f.write("\n")
-    (static / "licenses" / "pico.LICENSE.md").unlink()
+    (static / "licenses" / "htmx.LICENSE.txt").unlink()
     problems = build_report(register, static).problems
     assert any(p.startswith("static/htmx.min.js does not match its sha256") for p in problems)
-    assert any("license file static/licenses/pico.LICENSE.md is missing" in p for p in problems)
+    assert any("license file static/licenses/htmx.LICENSE.txt is missing" in p for p in problems)
+
+
+def test_ofl_is_refused_except_on_font_files(register: dict) -> None:
+    register["vendored"][0]["license"] = "OFL-1.1"
+    problems = build_report(register).problems
+    assert any("allowed only for font files under static/fonts/" in p for p in problems)
 
 
 def test_copyleft_vendored_asset_fails(register: dict) -> None:

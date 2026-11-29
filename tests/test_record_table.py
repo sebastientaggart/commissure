@@ -43,10 +43,10 @@ def test_writes_csv_and_html_with_matching_rows(tmp_path: Path) -> None:
     assert "Locator" in html and "Page" in html and "Via OCR" in html
     assert "2 rows" in html
     assert "a/item.pdf" in html and "b/scan.pdf" in html
-    assert 'href="static/pico.min.css"' in html
-    assert "https://" not in html or "cdn." not in html
+    assert 'href="static/report.css"' in html
+    assert "pico" not in html
     assert page_external_resource_count(html) == 0
-    assert (dest / "static" / "pico.min.css").is_file()
+    assert (dest / "static" / "fonts" / "source-sans-3-latin-400.woff2").is_file()
     assert (dest / "static" / "report.js").is_file()
 
 

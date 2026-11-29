@@ -100,6 +100,7 @@ _MIME_OVERRIDES: dict[str, str] = {
     ".txt": "text/plain; charset=utf-8",
     ".md": "text/plain; charset=utf-8",
     ".svg": "image/svg+xml",
+    ".woff2": "font/woff2",
 }
 
 

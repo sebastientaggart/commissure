@@ -7,6 +7,14 @@ Changes to Commissure core that a solution author may need to act on. A solution
 - **Added:** a new capability a solution may want to adopt, such as a helper graduated to `commissure/patterns/` that replaces code in a recipe.
 - History before 0.3.0 is in git.
 
+## 0.5.0
+
+- **Upgrading:** 0.5.0 is a minor release, so `commissure~=0.4.x` doesn't reach it. In each solution set `commissure~=0.5.0` in `pyproject.toml`, then `uv lock --upgrade-package commissure && uv sync && uv run commissure agent-kit && uv run pytest`. No schema migration. Rebuild deliverables and look at them once: the page shell changed (below).
+- **Upgrading:** The page shell no longer loads Pico. `report.css` is the whole stylesheet (Source Sans 3, a 16px root, and a steeper heading scale: `h2` is 1.5rem with a blue rule). A `brand.css` that set `--pico-*` must set `--brand-*` or `--font-sans` instead. `table[data-sortable]` now gets a filter box, a pager when it has more than 25 rows, and a Download CSV button from `report.js`; an existing `input[data-filter]` for that table is kept and should not be duplicated. `h2`–`h6` in `main` fold until the next heading of the same or higher rank. No other recipe markup change. Cytoscape and Chart.js are unchanged.
+- **Added:** Offline shell behavior above: heading fold, table filter with match highlighting, client-side paging, and CSV of the filtered rows. Source Sans 3 (OFL-1.1, latin regular and bold) ships under `static/fonts/`; OFL-1.1 is on the license allowlist for font files in that directory only.
+
+- **Fixed:** Verdicts on `Evidence` now carry after a same-text reparse under a new parser version. Instance identity for a check over `Evidence` is the kind, locator, original bytes, extracted text, span, page, and quote — not the text-row id — so `review carry` (and Confirm on `/review`) matches identical quotes even when the stage was never stale. A different quote, page, or file still does not carry. No recipe changes; run `uv run commissure agent-kit` for the guide and `AGENTS.md` wording.
+
 ## 0.4.2
 
 - **Added:** `AGENTS.md` Section 3 states the bar for a new name in `commissure.api` or `commissure.testing`: a second solution from a different engagement needs it (two recipes of one engagement are one consumer), or without it a recipe or test must import a core internal, or it is a type an existing export already returns, accepts, or raises. Patterns stay at the Rule of Two. An upstream request that adds to the surface says which bar it meets. Run `uv run commissure agent-kit` to get it.

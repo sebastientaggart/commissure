@@ -278,6 +278,13 @@ def _vendored_components(
             )
         if not (static_dir / e["license_file"]).is_file():
             problems.append(f"{e['package']}: license file static/{e['license_file']} is missing")
+        if e["license"] == "OFL-1.1":
+            suffix = Path(e["file"]).suffix.lower()
+            if not e["file"].startswith("fonts/") or suffix not in {".woff", ".woff2"}:
+                problems.append(
+                    f"vendored {e['package']} is OFL-1.1, which is allowed only for "
+                    "font files under static/fonts/"
+                )
         tree = parse_spdx(e["license"])
         comp.status = "allowed" if tree is not None and permitted(tree, allowed) else "not allowed"
         if comp.status == "not allowed":
