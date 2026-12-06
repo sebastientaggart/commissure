@@ -9,5 +9,6 @@
 
 In this folder:
 
+- [`why-commissure.md`](why-commissure.md): **Why Commissure:** What a solution gives you that an agent-built pipeline from scratch doesn't (checked evidence, measured error rates, kept history, a small core secured by your infrastructure, guardrails for the agent), how each works, how to see it, its limits, and recommended deployment.
 - [`contributing.md`](contributing.md): **Contributing to Core:** Setup, working with coding agents on `commissure/`, the verification order (plan, proven-to-fail test, change, equivalence check, pytest/ruff), trying a core change against a solution, and how changes reach `dev`.
 - [`logo/README.md`](logo/README.md): **Brand & Badge Assets:** Self-contained SVG marks, wordmarks, and status badges with dark-mode support, plus `build_logo.py`.
