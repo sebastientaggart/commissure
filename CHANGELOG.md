@@ -7,7 +7,7 @@ Changes to Commissure core that a solution author may need to act on. A solution
 - **Added:** a new capability a solution may want to adopt, such as a helper graduated to `commissure/patterns/` that replaces code in a recipe.
 - History before 0.3.0 is in git.
 
-## Unreleased
+## 0.5.1
 
 - **Added:** `commissure new` and `commissure agent-kit` now also link core's skills from `.agents/skills/`, the shared project skills folder that Codex, Cursor, and most other agents read; `.claude/skills/` stays for Claude Code. A skill of the solution's own in either folder stays, and one with a kit skill's name is refused before any write.
 - **Upgrading:** `docs/solutions.md` and `docs/architecture.md` are merged into `docs/guide.md` (now the Solution Guide), so `uv run commissure agent-kit` removes them from `.agents/commissure/docs/`. In the solution's own files, point any mention of them at `.agents/commissure/docs/guide.md`; a new solution's `AGENTS.md` line 9 now reads "core's rules, guide (`docs/guide.md`), and skills". The guide's "Keeping Verdicts" is now section 7, and its "Releasing" is in section 9.
