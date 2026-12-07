@@ -300,6 +300,60 @@ def test_report_css_palette_tokens_contrast_and_type() -> None:
     assert _missing_report_css_catalog_classes(drifted_css) == ["badge-nonexistent"]
 
 
+def _sticky_table_offset_failures(css: str, js: str) -> list[str]:
+    """Scroll containers scope `position: sticky`, so `--app-header-offset` must reset to 0px."""
+    import re
+
+    failures: list[str] = []
+    wrap_rule = re.search(r"\.table-wrap\s*\{([^}]*)\}", css)
+    if wrap_rule is None or "--app-header-offset: 0px;" not in wrap_rule.group(1):
+        failures.append(".table-wrap does not reset --app-header-offset to 0px")
+
+    contained_rule = re.search(
+        r"table\[data-sortable\]\[data-scroll-contained\]\s*\{([^}]*)\}",
+        css,
+    )
+    if contained_rule is None or "--app-header-offset: 0px;" not in contained_rule.group(1):
+        failures.append(
+            "table[data-sortable][data-scroll-contained] does not reset --app-header-offset to 0px"
+        )
+
+    sticky_rule = re.search(r"table\[data-sortable\] thead th\s*\{([^}]*)\}", css)
+    if sticky_rule is None or "top: var(--app-header-offset, 0px);" not in sticky_rule.group(1):
+        failures.append("bare table[data-sortable] thead th lost --app-header-offset")
+
+    if "data-scroll-contained" not in js or "getComputedStyle" not in js:
+        failures.append("report.js does not mark scroll-contained sortable tables")
+
+    return failures
+
+
+def test_sticky_table_header_offset_resets_inside_scroll_containers() -> None:
+    """Sticky sortable headers reset `--app-header-offset` inside scroll containers (#22)."""
+    static_dir = Path(__file__).resolve().parents[1] / "commissure" / "deliver" / "static"
+    report_css = (static_dir / "report.css").read_text(encoding="utf-8")
+    report_js = (static_dir / "report.js").read_text(encoding="utf-8")
+
+    assert _sticky_table_offset_failures(report_css, report_js) == []
+
+    # Prove each guard fails if its fix is reverted.
+    without_wrap_reset = report_css.replace("--app-header-offset: 0px;", "", 1)
+    assert any(
+        ".table-wrap" in err for err in _sticky_table_offset_failures(without_wrap_reset, report_js)
+    )
+    without_attr_rule = report_css.replace(
+        "table[data-sortable][data-scroll-contained]", ".unused", 1
+    )
+    assert any(
+        "data-scroll-contained" in err
+        for err in _sticky_table_offset_failures(without_attr_rule, report_js)
+    )
+    without_js_guard = report_js.replace("data-scroll-contained", "data-unused")
+    assert any(
+        "report.js" in err for err in _sticky_table_offset_failures(report_css, without_js_guard)
+    )
+
+
 def test_external_links_open_in_new_tab_while_internal_links_stay_in_place(tmp_path: Path) -> None:
     """External `<a href>` citations get `target="_blank" rel="noopener noreferrer"` globally."""
     templates = tmp_path / "templates"

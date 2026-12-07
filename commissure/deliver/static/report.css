@@ -509,6 +509,8 @@ main.container > h1 {
 
 .table-wrap {
   overflow-x: auto;
+  /* A scroll container: sticky headers inside it measure from the wrapper, not the page. */
+  --app-header-offset: 0px;
 }
 
 .table-tools {
@@ -587,6 +589,11 @@ tbody td,
 tbody th {
   padding: 0.58rem 0.7rem;
   border-bottom: 1px solid var(--brand-line);
+}
+
+/* Sortable tables inside any scroll container measure sticky offsets from that container. */
+table[data-sortable][data-scroll-contained] {
+  --app-header-offset: 0px;
 }
 
 table[data-sortable] thead th {
