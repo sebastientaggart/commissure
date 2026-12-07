@@ -558,10 +558,34 @@
     main.insertBefore(row, main.firstChild);
   }
 
+  function isScrollOverflow(value) {
+    return Boolean(value) && value !== "visible" && value !== "clip";
+  }
+
+  function hasScrollAncestor(el) {
+    var node = el.parentElement;
+    while (node && node !== document.body && node !== document.documentElement) {
+      var style = window.getComputedStyle(node);
+      if (isScrollOverflow(style.overflowX) || isScrollOverflow(style.overflowY)) {
+        return true;
+      }
+      node = node.parentElement;
+    }
+    return false;
+  }
+
   function pinStickyHead() {
     var header = document.querySelector(".app-header");
     var height = header ? Math.ceil(header.getBoundingClientRect().height) : 0;
     document.documentElement.style.setProperty("--app-header-offset", height + "px");
+    document.querySelectorAll("table[data-sortable]").forEach(function (table) {
+      // Sticky headers inside a scroll container measure from that container, not the page.
+      if (hasScrollAncestor(table)) {
+        table.setAttribute("data-scroll-contained", "");
+      } else {
+        table.removeAttribute("data-scroll-contained");
+      }
+    });
   }
 
   function bindRoot(root) {
@@ -670,6 +694,7 @@
   syncInterfaceState();
   document.addEventListener("htmx:load", function (event) {
     bindRoot(event.detail && event.detail.elt ? event.detail.elt : document);
+    pinStickyHead();
     syncInterfaceState();
   });
   document.addEventListener("htmx:afterSettle", function () {

@@ -8,14 +8,17 @@ functions as `commissure review` (`commissure/review.py`); no review logic lives
     GET  /review/instance/<id>        one instance beside its original, with answer buttons
     GET  /review/original/<version>   the exact ingested bytes of one item version
     GET  /review/tree/<version>       a JSON original as a collapsible tree (no scripts)
+    GET  /review/html/<version>       an HTML original re-rendered into allowlisted markup
     POST /review/sample | /review/record | /review/carry   (CSRF-checked, no run mutex)
 
 Originals are untrusted input: public comments are written by anyone. Every originals
 response carries `Content-Security-Policy: sandbox`, so an original runs in an opaque
 origin and cannot read the interface's CSRF token or post to it. Only inert types display
-in the browser (PDF, raster images, plain text); everything else, HTML and SVG included,
-is a download. Bytes come from the blob store (what was parsed, never the intake copy) and
-are streamed, keyed by item version so only this workspace's items can be served.
+directly in the browser (PDF, raster images, plain text), plus core-rendered views for JSON
+(a script-free collapsible tree) and HTML (an allowlisted, script-free re-render under
+`default-src 'none'`); raw HTML and every other type (SVG, Office, etc.) stay downloads.
+Bytes come from the blob store (what was parsed, never the intake copy) and are streamed,
+keyed by item version so only this workspace's items can be served.
 
 Review pages render corpus text (quotes, claims, context). The offline guard scans each
 page for external resource URLs, and autoescaping leaves `url(` and `@import` intact, so
@@ -26,11 +29,14 @@ longer match the guard.
 
 from __future__ import annotations
 
+import base64
+import hashlib
 import json
 import os
 import sqlite3
 import urllib.parse
 from collections.abc import Mapping
+from html.parser import HTMLParser
 from http.cookies import SimpleCookie
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any
@@ -40,6 +46,7 @@ from markupsafe import Markup, escape
 
 from commissure import review
 from commissure.inspect import open_readonly
+from commissure.parse.html import SIBLING_CLOSES, decode_html
 from commissure.staleness import describe_sample_state
 from commissure.workspace import BLOBS_DIR, DB_NAME, MIGRATIONS, BlobStore, WorkspaceError
 
@@ -108,6 +115,274 @@ def _reviewer_cookie(reviewer: str) -> str:
 
 TREE_MAX_BYTES = 5 << 20  # larger JSON originals are offered as raw text only
 TREE_OPEN_DEPTH = 2  # levels open by default; deeper ones open only on the path to a mark
+HTML_TYPES = frozenset({".html", ".htm"})
+HTML_MAX_BYTES = 5 << 20  # larger HTML originals are offered as download only
+_HTML_MAX_DEPTH = 64  # caps emitted nesting so deep markup cannot stall browser layout
+_HTML_MAX_SPAN = 100  # caps colspan/rowspan so huge spans cannot DoS table layout
+_HTML_VOID = frozenset({"br", "hr"})
+_HTML_ALLOW = frozenset(
+    {
+        "h1",
+        "h2",
+        "h3",
+        "h4",
+        "h5",
+        "h6",
+        "p",
+        "div",
+        "ul",
+        "ol",
+        "li",
+        "dl",
+        "dt",
+        "dd",
+        "blockquote",
+        "pre",
+        "code",
+        "table",
+        "caption",
+        "thead",
+        "tbody",
+        "tfoot",
+        "tr",
+        "th",
+        "td",
+        "em",
+        "strong",
+        "b",
+        "i",
+        "u",
+        "s",
+        "small",
+        "sub",
+        "sup",
+        "mark",
+        "del",
+        "ins",
+    }
+    | _HTML_VOID
+)
+# Non-void containers dropped along with their contents. Void active tags (`embed`, `input`,
+# `meta`, `link`, `base`) are omitted here and dropped automatically since they aren't allowed;
+# `head` is omitted so an unclosed `<head>` cannot swallow body text, and `form` unwraps so
+# pages wrapped in a top-level `<form>` still show their text while controls are dropped.
+_HTML_DROP_SUBTREE = frozenset(
+    {
+        "script",
+        "style",
+        "template",
+        "noscript",
+        "title",
+        "iframe",
+        "object",
+        "applet",
+        "svg",
+        "math",
+        "button",
+        "select",
+        "textarea",
+        "option",
+        "optgroup",
+        "datalist",
+        "output",
+        "canvas",
+        "audio",
+        "video",
+        "dialog",
+        "xmp",
+        "noembed",
+        "noframes",
+        "plaintext",
+        "frameset",
+    }
+)
+_TABLE_DIRECT_CHILDREN = frozenset({"caption", "thead", "tbody", "tfoot", "tr"})
+_SAFE_LINK_SCHEMES = frozenset({"http", "https", "mailto"})
+_CTRL_CHARS = str.maketrans("", "", "".join(chr(c) for c in (*range(32), 127)))
+
+
+def _safe_link_text(href: str) -> str | None:
+    """Return a URL worth printing as inert text, or `None` for script/data/empty links."""
+    url = href.translate(_CTRL_CHARS).strip()
+    if not url or url.startswith(("#", "//")):
+        return None
+    parsed = urllib.parse.urlsplit(url)
+    if parsed.scheme:
+        return url if parsed.scheme.lower() in _SAFE_LINK_SCHEMES else None
+    return url
+
+
+class _HtmlSanitizer(HTMLParser):
+    """Single-pass allowlist re-emitter for HTML originals (no raw markup or attributes kept)."""
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.parts: list[str] = []
+        self._drop_stack: list[str] = []
+        self._open_stack: list[str] = []
+        self._link_stack: list[tuple[str | None, list[str]]] = []
+
+    def _close_until(self, tag: str) -> None:
+        for i in range(len(self._open_stack) - 1, -1, -1):
+            if self._open_stack[i] == tag:
+                while len(self._open_stack) > i:
+                    self.parts.append(f"</{self._open_stack.pop()}>")
+                return
+
+    def _close_siblings(self, tag: str) -> None:
+        while self._open_stack:
+            closes = SIBLING_CLOSES.get(self._open_stack[-1])
+            if closes is None or tag not in closes:
+                break
+            self.parts.append(f"</{self._open_stack.pop()}>")
+
+    def _emit_img(self, attrs: list[tuple[str, str | None]]) -> None:
+        alt = " ".join((dict(attrs).get("alt") or "").split())
+        label = f"[image: {_inert(alt)}]" if alt else "[image]"
+        self.parts.append(f'<span class="sh-img">{label}</span>')
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        tag = tag.lower()
+        if self._drop_stack:
+            if tag in _HTML_DROP_SUBTREE:
+                self._drop_stack.append(tag)
+            return
+        if tag in _HTML_DROP_SUBTREE:
+            self._drop_stack.append(tag)
+            return
+        if tag == "img":
+            self._emit_img(attrs)
+            return
+        if tag == "a":
+            href = dict(attrs).get("href") or ""
+            self._link_stack.append((_safe_link_text(href), []))
+            return
+        if tag not in _HTML_ALLOW:
+            return
+        if tag in _HTML_VOID:
+            self.parts.append(f"<{tag}>")
+            return
+        self._close_siblings(tag)
+        if tag in _TABLE_DIRECT_CHILDREN and "table" not in self._open_stack:
+            return
+        if tag in ("td", "th") and "tr" not in self._open_stack:
+            return
+        if len(self._open_stack) >= _HTML_MAX_DEPTH:
+            return
+        attr_str = ""
+        if tag in ("td", "th"):
+            attr_map = dict(attrs)
+            for name in ("colspan", "rowspan"):
+                raw_val = (attr_map.get(name) or "").strip()
+                if raw_val.isdigit():
+                    span = int(raw_val)
+                    if 2 <= span <= _HTML_MAX_SPAN:
+                        attr_str += f' {name}="{span}"'
+        self.parts.append(f"<{tag}{attr_str}>")
+        self._open_stack.append(tag)
+
+    def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        tag = tag.lower()
+        if self._drop_stack:
+            return
+        if tag == "img":
+            self._emit_img(attrs)
+        elif tag in _HTML_VOID:
+            self.parts.append(f"<{tag}>")
+
+    def handle_endtag(self, tag: str) -> None:
+        tag = tag.lower()
+        if self._drop_stack:
+            for i in range(len(self._drop_stack) - 1, -1, -1):
+                if self._drop_stack[i] == tag:
+                    del self._drop_stack[i:]
+                    return
+            return
+        if tag == "a":
+            if self._link_stack:
+                safe_url, text_parts = self._link_stack.pop()
+                if safe_url and "".join(text_parts).strip() != safe_url:
+                    self.parts.append(f' <span class="sh-link">({_inert(safe_url)})</span>')
+            return
+        if tag in _HTML_ALLOW and tag not in _HTML_VOID:
+            self._close_until(tag)
+
+    def handle_data(self, data: str) -> None:
+        if self._drop_stack:
+            return
+        if self._link_stack:
+            self._link_stack[-1][1].append(data)
+        self.parts.append(str(_inert(data)))
+
+    def finish(self) -> str:
+        self.close()
+        while self._link_stack:
+            safe_url, text_parts = self._link_stack.pop()
+            if safe_url and "".join(text_parts).strip() != safe_url:
+                self.parts.append(f' <span class="sh-link">({_inert(safe_url)})</span>')
+        while self._open_stack:
+            self.parts.append(f"</{self._open_stack.pop()}>")
+        return "".join(self.parts)
+
+
+def render_sanitized_html(raw: bytes) -> tuple[str, bool]:
+    """Decode and re-render an HTML original into allowlisted, script-free markup.
+
+    Returns `(body_html, fell_back)` using the same encoding order as `parse_html`.
+    """
+    text, _, fell_back = decode_html(raw)
+    sanitizer = _HtmlSanitizer()
+    sanitizer.feed(text)
+    return sanitizer.finish(), fell_back
+
+
+# Self-contained stylesheet hashed into the CSP header: under `sandbox` + `default-src 'none'`
+# the document has an opaque origin and makes zero subresource requests (not even `/static/*`).
+_HTML_STYLE = """
+  body { margin: 0; padding: 0.75rem 1rem 2rem; background: #ffffff; color: #1b1b1b;
+         font: 0.95rem/1.55 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  .sh-head { margin: 0 0 0.75rem; padding: 0.5rem 0.75rem; background: #faf3d1; color: #654100;
+             border: 1px solid #c99a2e; border-radius: 3px; font-size: 0.85rem; }
+  .sh-head p { margin: 0.2rem 0 0; }
+  .sh-head p:first-child { margin-top: 0; }
+  .sh-body { overflow-wrap: anywhere; }
+  .sh-body h1, .sh-body h2, .sh-body h3, .sh-body h4, .sh-body h5, .sh-body h6 {
+    margin: 1.1rem 0 0.45rem; line-height: 1.25; }
+  .sh-body p, .sh-body ul, .sh-body ol, .sh-body dl,
+  .sh-body blockquote, .sh-body pre, .sh-body table { margin: 0 0 0.75rem; }
+  .sh-body blockquote { padding: 0.25rem 0.75rem; border-left: 3px solid #d4dae2; color: #565c65; }
+  .sh-body pre, .sh-body code {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.88em; }
+  .sh-body pre {
+    padding: 0.6rem 0.75rem; background: #f5f7fa; border: 1px solid #d4dae2; overflow-x: auto; }
+  .sh-body table { border-collapse: collapse; width: 100%; font-size: 0.9rem; }
+  .sh-body th, .sh-body td {
+    border: 1px solid #d4dae2; padding: 0.35rem 0.5rem; text-align: left; vertical-align: top; }
+  .sh-body th { background: #eef2f6; }
+  .sh-body hr { border: 0; border-top: 1px solid #d4dae2; margin: 1rem 0; }
+  .sh-link, .sh-img { color: #565c65; font-size: 0.88em; }
+"""
+_HTML_STYLE_HASH = base64.b64encode(hashlib.sha256(_HTML_STYLE.encode("utf-8")).digest()).decode(
+    "ascii"
+)
+HTML_HEADERS = {
+    **ORIGINAL_HEADERS,
+    "Content-Security-Policy": (
+        f"sandbox; default-src 'none'; style-src 'sha256-{_HTML_STYLE_HASH}'; "
+        "base-uri 'none'; form-action 'none'"
+    ),
+    "Content-Type": "text/html; charset=utf-8",
+}
+
+_HTML_PAGE = """<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>{title}</title>
+<style>{style}</style></head>
+<body><div class="sh-head"><p><strong>{name}</strong> &middot; {size} &middot;
+Sanitized view: scripts, styles, images, and links removed.
+Download the original for the exact bytes.</p>{encoding_note}</div>
+<div class="sh-body">{body}</div>
+</body></html>
+"""
 
 
 def _marked(text: str, mark: str | None) -> str:
@@ -235,6 +510,8 @@ class ReviewPages:
                 return self._original(ident)
             if parts[0] == "tree":
                 return self._tree(ident, query.get("mark", [None])[-1])
+            if parts[0] == "html":
+                return self._html(ident)
         return self.app._text_error(404, "not found")
 
     def _index(self, notice: str | None, headers: Mapping[str, str]):
@@ -346,6 +623,17 @@ class ReviewPages:
                         "view": "tree",
                     }
                 )
+            elif ext in HTML_TYPES:
+                out.append(
+                    {
+                        "url": f"/review/html/{version_id}",
+                        "locator": locator,
+                        "page": None,
+                        "why": why,
+                        "inline": True,
+                        "view": "sanitized",
+                    }
+                )
             url = f"/review/original/{version_id}" + (f"#page={page}" if page else "")
             out.append(
                 {
@@ -408,6 +696,35 @@ class ReviewPages:
         )  # fmt: skip
         headers = {**ORIGINAL_HEADERS, "Content-Type": "text/html; charset=utf-8"}
         return HttpResponse(status=200, headers=headers, body=html.encode("utf-8"))
+
+    def _html(self, version_id: int) -> HttpResponse:
+        """An HTML original re-rendered into allowlisted markup under a strict CSP sandbox."""
+        from commissure.serve import HttpResponse
+
+        stored = self._stored(version_id)
+        if stored is None or PurePosixPath(stored[0]).suffix.lower() not in HTML_TYPES:
+            return self.app._text_error(404, "not found")
+        locator, blob = stored
+        if not blob.is_file():
+            return self.app._text_error(404, "the stored bytes for this item are missing")
+        size = blob.stat().st_size
+        encoding_note = ""
+        if size > HTML_MAX_BYTES:
+            body = f"<p>Too large to render ({size:,} bytes); download the original.</p>"
+        else:
+            body, fell_back = render_sanitized_html(blob.read_bytes())
+            if fell_back:
+                encoding_note = "<p>Bytes did not decode as declared; shown as Windows-1252.</p>"
+        name = PurePosixPath(locator).name
+        html = _HTML_PAGE.format(
+            title=_inert(name),
+            style=_HTML_STYLE,
+            name=_inert(locator),
+            size=f"{size:,} bytes",
+            encoding_note=encoding_note,
+            body=body,
+        )
+        return HttpResponse(status=200, headers=HTML_HEADERS, body=html.encode("utf-8"))
 
     def _original(self, version_id: int) -> HttpResponse:
         from commissure.serve import HttpResponse

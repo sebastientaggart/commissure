@@ -112,12 +112,21 @@ def test_example_runs_offline_and_serves_its_results(cli, example):
         "--check",
         "extract:/position_evidence",
         "--n",
-        "5",
+        "10",
+        "--seed",
+        "7",
         "--reviewer",
         "tester",
         "--json",
     )
     assert sample.exit_code == 0, sample.output
+
+    with _serving(InterfaceApp(example / "workspace", example / "recipe")) as url:
+        inst = urllib.request.urlopen(url + "/review/instance/1").read().decode()
+        [frame_src] = re.findall(r'<iframe[^>]*src="([^"]+)"', inst)
+        assert frame_src.startswith("/review/html/")
+        sanitized = urllib.request.urlopen(url + frame_src).read().decode()
+        assert "Sanitized view:" in sanitized and "Proposal 7" in sanitized
 
 
 def test_example_shows_an_empty_state_before_any_run(example):
