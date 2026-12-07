@@ -42,3 +42,6 @@ desktop.ini
 # Local work plans (ephemeral agent scratchpad).
 docs/plans/
 docs/plan-*.md
+
+# Operator planning notes (symlink; see AGENTS.md).
+.obsidian-notes
