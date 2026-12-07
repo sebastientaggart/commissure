@@ -40,7 +40,7 @@ first item stage, then `tally.py`, `brief.py`, `interface.py` as the recipe grow
 models in `schema.py` until a split is clearly needed.
 
 1. **Schema (`recipe/schema.py`)**: Pydantic model with `extra="forbid"` (core enforces at
-   load). Missing values use `None` plus a diagnostic—never a fabricated default. A
+   load). Missing values use `None` plus a diagnostic, never a fabricated default. A
    field that points at inputs is core `Evidence` (`commissure.api`), never a
    recipe-local model: build it with `Evidence.span(item, start, end, kind=...)`,
    `.on_page(item, page, kind=...)`, or `.whole_item(item, kind=...)` (text the recipe
@@ -88,19 +88,19 @@ models in `schema.py` until a split is clearly needed.
    Before rerunning a stage someone has reviewed, read `review_exposure` in
    `inspect --json`: a rerun supersedes every sample drawn from the stage, and reformatting
    a recipe file (even `ruff --fix`) makes the stage stale. Say so before running it.
-   `--limit N` takes the first N pending subjects—also hit quarantine cases from
+   `--limit N` takes the first N pending subjects, so also hit quarantine cases from
    the contract (`AGENTS.md`) via `--subject` or a targeted fixture. Verify counts against
    `discovered` (zero successes = failed run; a suspiciously all-valid run is also wrong).
    Local LLM stages default to `workers=1`; code edits start a fresh snapshot; otherwise a
    `--limit` or interrupted run resumes (`--fresh` forces a new snapshot).
 5. **Tests (`tests/`)**: drive stages with the `commissure_run` fixture (or
-   `commissure.testing.Pipeline`) and read outcomes via `.records(stage)`—never
+   `commissure.testing.Pipeline`) and read outcomes via `.records(stage)`, never
    hand-rolled tables or raw SQL against core views (`open_workspace` stays available for
    low-level checks). Patterns to copy: rule input + clean sibling
    (`test_every_rule_fires_on_its_input_and_not_on_clean_siblings`), gate fail,
    honest empty state, external URL refused, mock LLM transport, `needs_tesseract` when OCR
    is required. Name each test in `AGENTS.md` Quarantine rules.
-6. **Verify**: deterministic stages—run the full corpus. LLM stages—slice, read
+6. **Verify**: for deterministic stages, run the full corpus. For LLM stages, slice, read
    `inspect --call`, then ask before a long full run. A gate that fails on purpose is a
    reported result, not a bug to fix. From the solution folder: `uv run pytest`,
    `uv run ruff check .`, `uv run ruff format --check .`. Report commands and results
@@ -108,8 +108,8 @@ models in `schema.py` until a split is clearly needed.
 7. **Document**: short comment at any non-obvious choice, guarded by a test. Refresh
    measured counts in Acceptance gate only (thresholds stay operator-approved). Update the
    solution `README.md` stage list when commands change, keeping its "Back up" section.
-   Leave the `version` and `CHANGELOG.md` to a release (`docs/solutions.md`, Release).
-   Raise a wrong-seeming rule with the operator—do not work around it.
+   Leave the `version` and `CHANGELOG.md` to a release (`docs/guide.md`, "Releasing").
+   Raise a wrong-seeming rule with the operator; don't work around it.
 
 ## HTML deliverables
 
@@ -121,8 +121,8 @@ record describing the files. It is not an interface.
 - Read the header comment and `:root` tokens at the top of
   `commissure/deliver/static/report.css` first. Do not override core desktop typography or
   sticky header controls. Page-local `<style>` may add layout classes when no primitive
-  fits; tokens only—no hard-coded color palettes, and never reuse `--status-*` tokens as
-  chart series colors—and say so in the report.
+  fits, and say so in the report. Use tokens only: no hard-coded color palettes, and never
+  reuse `--status-*` tokens as chart series colors.
 - For charts, use `--chart-*` tokens, the HTML primitives (`.chart-segbar > .chart-seg`,
   `.chart-on-dark`, `.chart-on-light`, `.chart-legend > li > .chart-swatch`, `.chart-bars`,
   `.chart-canvas`), and `render_page(..., scripts=("chart.umd.min.js",))`, which auto-loads
@@ -145,7 +145,7 @@ renders records and produces no outputs. Do not run `commissure run` for it.
   stay POST actions. `view.query` is empty on any render after an action.
 - Put the mount in `recipe/interface.py` and `templates/interface.html.j2`, and test
   against the real HTTP server (CSRF, actions, layout). If core is missing a public helper,
-  stop and propose it—do not call private `ctx._*` APIs.
+  stop and propose it; don't call private `ctx._*` APIs.
 
 ## Boundaries
 

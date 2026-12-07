@@ -17,7 +17,7 @@ brew install tesseract && brew pin tesseract   # optional: needed for tests/test
 ## Work with your agent like this
 
 1. **Point the agent at the right rules first:**
-   - **Core substrate (`commissure/`):** [`AGENTS.md`](../AGENTS.md), [`commissure/kit/AGENTS.md`](../commissure/kit/AGENTS.md), and [`architecture.md`](../commissure/kit/docs/architecture.md).
+   - **Core substrate (`commissure/`):** [`AGENTS.md`](../AGENTS.md), [`commissure/kit/AGENTS.md`](../commissure/kit/AGENTS.md), and the [Solution Guide](../commissure/kit/docs/guide.md).
    - **Dependencies or vendored browser assets:** [`AGENTS.md` Section 2](../AGENTS.md) and [`commissure/tools/licenses.toml`](../commissure/tools/licenses.toml).
    - **Core bug uncovered during solution work:** Stop the solution task ([`build-recipe-stage` Boundaries](../commissure/kit/skills/build-recipe-stage/SKILL.md)) and handle the core fix here, with a synthetic test.
 2. **Follow this order on every change:**

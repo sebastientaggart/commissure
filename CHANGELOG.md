@@ -1,11 +1,17 @@
 # Changelog
 
-Changes to Commissure core that a solution author may need to act on. A solution author reads what it gained when upgrading a solution's `commissure` (`commissure/kit/docs/solutions.md`, Upgrade core), so an entry is written for the person updating a recipe, not for core maintainers.
+Changes to Commissure core that a solution author may need to act on. A solution author reads what it gained when upgrading a solution's `commissure` (`commissure/kit/docs/guide.md`, "Upgrading Core"), so an entry is written for the person updating a recipe, not for core maintainers.
 
 - Entries go under `## Unreleased` as they land; a release renames that heading to `## <version>`.
 - **Upgrading:** something a solution must change (a renamed API, a stricter check, a moved file), with the exact change to make. A core change that breaks a solution never lands without one.
 - **Added:** a new capability a solution may want to adopt, such as a helper graduated to `commissure/patterns/` that replaces code in a recipe.
 - History before 0.3.0 is in git.
+
+## 0.5.1
+
+- **Added:** `commissure new` and `commissure agent-kit` now also link core's skills from `.agents/skills/`, the shared project skills folder that Codex, Cursor, and most other agents read; `.claude/skills/` stays for Claude Code. A skill of the solution's own in either folder stays, and one with a kit skill's name is refused before any write.
+- **Upgrading:** `docs/solutions.md` and `docs/architecture.md` are merged into `docs/guide.md` (now the Solution Guide), so `uv run commissure agent-kit` removes them from `.agents/commissure/docs/`. In the solution's own files, point any mention of them at `.agents/commissure/docs/guide.md`; a new solution's `AGENTS.md` line 9 now reads "core's rules, guide (`docs/guide.md`), and skills". The guide's "Keeping Verdicts" is now section 7, and its "Releasing" is in section 9.
+- **Upgrading:** Run `uv run commissure agent-kit` and commit the new `.agents/skills/` links. If the solution already has a skill of its own in `.agents/skills/` named `investigate-solution` or `build-recipe-stage`, rename it first.
 
 ## 0.5.0
 

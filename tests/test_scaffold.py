@@ -18,8 +18,7 @@ from commissure.recipes import RecipeError, load_recipe
 from commissure.scaffold import (
     KIT,
     KIT_DIR,
-    SKILL_LINK,
-    SKILLS_DIR,
+    SKILL_LINKS,
     TEMPLATES,
     TOKENS,
     ScaffoldError,
@@ -57,7 +56,8 @@ def kit_expected() -> set[str]:
         for p in KIT.rglob("*")
         if p.is_file() and p.name != ".DS_Store"
     }
-    return files | {(KIT_DIR / "VERSION").as_posix()} | {f".claude/skills/{s}" for s in SKILLS}
+    links = {(d / s).as_posix() for d in SKILL_LINKS for s in SKILLS}
+    return files | {(KIT_DIR / "VERSION").as_posix()} | links
 
 
 def test_new_creates_the_documented_layout(cli, tmp_path):
@@ -196,6 +196,7 @@ def test_scaffold_gitignore_drops_client_data_and_keeps_the_agent_kit(cli, tmp_p
         ".claude/settings.json",
         ".agents/commissure/AGENTS.md",
         ".claude/skills/build-recipe-stage",
+        ".agents/skills/build-recipe-stage",
     } <= tracked
     assert {
         "intake/batch/a.pdf",
@@ -261,12 +262,13 @@ def test_agent_kit_replaces_only_the_kit(cli, tmp_path, monkeypatch):
     # A stale kit: an edited file, a file the installed kit no longer has, a dropped skill's link.
     (kit / "AGENTS.md").write_text("edited\n")
     (kit / "old.md").write_text("gone in this version\n")
-    (sol / SKILLS_DIR / "retired-skill").symlink_to(SKILL_LINK + "retired-skill")
+    for skills, prefix in SKILL_LINKS.items():
+        (sol / skills / "retired-skill").symlink_to(prefix + "retired-skill")
     # The solution's own skills (a folder, and a link elsewhere) and files stay as they are.
-    own = sol / SKILLS_DIR / "own-skill"
+    own = sol / ".agents" / "skills" / "own-skill"
     own.mkdir()
     (own / "SKILL.md").write_text("mine\n")
-    (sol / SKILLS_DIR / "shared").symlink_to("../../somewhere/else")
+    (sol / ".claude" / "skills" / "shared").symlink_to("../../somewhere/else")
     (sol / "AGENTS.md").write_text("contract\n")
 
     monkeypatch.chdir(sol)
@@ -275,22 +277,24 @@ def test_agent_kit_replaces_only_the_kit(cli, tmp_path, monkeypatch):
     assert (kit / "AGENTS.md").read_bytes() == (KIT / "AGENTS.md").read_bytes()
     assert not (kit / "old.md").exists()
     assert (kit / "VERSION").read_text().strip() == __import__("commissure").__version__
-    assert not (sol / SKILLS_DIR / "retired-skill").is_symlink()
     assert (own / "SKILL.md").read_text() == "mine\n"
-    assert os.readlink(sol / SKILLS_DIR / "shared") == "../../somewhere/else"
+    assert os.readlink(sol / ".claude" / "skills" / "shared") == "../../somewhere/else"
     assert (sol / "AGENTS.md").read_text() == "contract\n"
-    for skill in kit_skills():
-        link = sol / SKILLS_DIR / skill
-        assert os.readlink(link) == SKILL_LINK + skill
-        assert (link / "SKILL.md").is_file()
+    for skills, prefix in SKILL_LINKS.items():
+        assert not (sol / skills / "retired-skill").is_symlink()
+        for skill in kit_skills():
+            link = sol / skills / skill
+            assert os.readlink(link) == prefix + skill
+            assert (link / "SKILL.md").is_file()
     assert not list((sol / ".agents").glob(".commissure.*"))  # no staging folder left
 
 
-def test_agent_kit_refuses_a_skill_of_the_solutions_own_with_a_kit_name(cli, tmp_path):
+@pytest.mark.parametrize("skills", list(SKILL_LINKS))
+def test_agent_kit_refuses_a_skill_of_the_solutions_own_with_a_kit_name(cli, tmp_path, skills):
     """The check can fail: the solution's own `build-recipe-stage` is never replaced."""
     sol = tmp_path / "sol"
     assert cli("new", str(sol)).exit_code == 0
-    link = sol / SKILLS_DIR / "build-recipe-stage"
+    link = sol / skills / "build-recipe-stage"
     link.unlink()
     link.mkdir()
     (link / "SKILL.md").write_text("mine\n")
@@ -402,4 +406,4 @@ def test_the_project_readme_and_guide_keep_the_backup_section():
     """Verdicts exist only in state.db, and operators read the README, not the kit. 0.4.0
     dropped the only operator-facing backup section with docs/user-guide.md; this guards it."""
     assert "## Back up" in (TEMPLATES["project"] / "README.md").read_text()
-    assert "\n## 4. Keeping Verdicts\n" in (KIT / "docs" / "guide.md").read_text()
+    assert "\n## 7. Keeping Verdicts\n" in (KIT / "docs" / "guide.md").read_text()
