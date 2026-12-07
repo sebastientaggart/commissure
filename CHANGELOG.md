@@ -7,7 +7,7 @@ Changes to Commissure core that a solution author may need to act on. A solution
 - **Added:** a new capability a solution may want to adopt, such as a helper graduated to `commissure/patterns/` that replaces code in a recipe.
 - History before 0.3.0 is in git.
 
-## Unreleased
+## 0.5.2
 
 - **Added:** `/review` now shows `.html` and `.htm` originals inline in the instance viewer via `GET /review/html/<version>`, re-rendered with an allowlist into script-free markup under `Content-Security-Policy: sandbox; default-src 'none'` (with a hash-pinned inline stylesheet and zero subresource requests). Raw HTML bytes at `/review/original/<version>` remain a download, unchanged. No recipe changes; run `uv run commissure agent-kit` for the updated guide wording.
 - **Fixed:** Sticky headers on `table[data-sortable]` inside `.table-wrap` (or any scroll container) no longer shift down by `--app-header-offset` and cover the first row. Bare sortable tables outside scroll containers still pin beneath `.app-header` on page scroll. Solutions that added `.table-wrap { --app-header-offset: 0px; }` as a workaround can remove it after upgrading.
