@@ -1,7 +1,7 @@
 [project]
 name = "commissure"
 version = "0.5.0"
-description = "Local substrate for coding agents working on messy client data and document operations."
+description = "Document pipelines with receipts: local Python framework and CLI for multi-step extraction, verified citations, and measured error rates."
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
@@ -46,7 +46,7 @@ dependencies = [
 ]
 
 [project.urls]
-Homepage = "https://www.sebastientaggart.com/projects/commisure/"
+Homepage = "https://www.sebastientaggart.com/projects/commissure/"
 Repository = "https://github.com/sebastientaggart/commissure/"
 Issues = "https://github.com/sebastientaggart/commissure/issues"
 
