@@ -6,7 +6,7 @@ This file is the solution's contract. The `investigate-solution` skill fills in 
 
 ## Working here
 
-- `.agents/commissure/`: core's rules, docs (`docs/guide.md`: recipe API and CLI; `docs/solutions.md`: lifecycle; `docs/architecture.md`), and skills, for the version in `.agents/commissure/VERSION`. It is core's: never edit it. `uv run commissure agent-kit` replaces it after a core upgrade.
+- `.agents/commissure/`: core's rules, guide (`docs/guide.md`), and skills, for the version in `.agents/commissure/VERSION`. It is core's: never edit it. `uv run commissure agent-kit` replaces it after a core upgrade.
 - `docs/README.md`: index of this solution's reference documents; read every file it names.
 - **This solution only.** Never edit commissure's installed code under `.venv/`. When a task needs a core change, stop and draft an upstream request (`.agents/commissure/AGENTS.md`, Boundaries).
 - **Git:** commit or push only when asked.

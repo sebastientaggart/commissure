@@ -406,4 +406,4 @@ def test_the_project_readme_and_guide_keep_the_backup_section():
     """Verdicts exist only in state.db, and operators read the README, not the kit. 0.4.0
     dropped the only operator-facing backup section with docs/user-guide.md; this guards it."""
     assert "## Back up" in (TEMPLATES["project"] / "README.md").read_text()
-    assert "\n## 4. Keeping Verdicts\n" in (KIT / "docs" / "guide.md").read_text()
+    assert "\n## 7. Keeping Verdicts\n" in (KIT / "docs" / "guide.md").read_text()

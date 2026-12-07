@@ -4,8 +4,8 @@
 
 <p align="center">
   <a href="https://github.com/sebastientaggart/commissure/blob/main/pyproject.toml"><img src="https://raw.githubusercontent.com/sebastientaggart/commissure/main/docs/logo/badge-python.svg" alt="python: 3.12+"></a>
-  <a href="https://github.com/sebastientaggart/commissure/blob/main/commissure/kit/docs/architecture.md"><img src="https://raw.githubusercontent.com/sebastientaggart/commissure/main/docs/logo/badge-pydantic.svg" alt="pydantic: v2"></a>
-  <a href="https://github.com/sebastientaggart/commissure/blob/main/commissure/kit/docs/architecture.md"><img src="https://raw.githubusercontent.com/sebastientaggart/commissure/main/docs/logo/badge-storage.svg" alt="storage: SQLite"></a>
+  <a href="https://github.com/sebastientaggart/commissure/blob/main/commissure/kit/docs/guide.md"><img src="https://raw.githubusercontent.com/sebastientaggart/commissure/main/docs/logo/badge-pydantic.svg" alt="pydantic: v2"></a>
+  <a href="https://github.com/sebastientaggart/commissure/blob/main/commissure/kit/docs/guide.md"><img src="https://raw.githubusercontent.com/sebastientaggart/commissure/main/docs/logo/badge-storage.svg" alt="storage: SQLite"></a>
   <a href="https://github.com/sebastientaggart/commissure/blob/main/pyproject.toml"><img src="https://raw.githubusercontent.com/sebastientaggart/commissure/main/docs/logo/badge-uv.svg" alt="uv: managed"></a>
   <a href="https://github.com/sebastientaggart/commissure/blob/main/LICENSE"><img src="https://raw.githubusercontent.com/sebastientaggart/commissure/main/docs/logo/badge-license.svg" alt="license: MIT"></a>
 </p>
@@ -115,7 +115,7 @@ Run `uv run commissure inspect --only-errors` to see what was set aside and why,
 uvx commissure new my-solution && cd my-solution && git init && uv sync
 ```
 
-Put documents in `intake/<batch>/`, describe the job in `docs/notes.md`, and open your coding agent in the folder. Core's rules and workflow skills are already there, so your agent profiles your files, drafts a contract for your approval, and builds tested stages one at a time. The lifecycle, step by step: [`solutions.md`](https://github.com/sebastientaggart/commissure/blob/main/commissure/kit/docs/solutions.md).
+Put documents in `intake/<batch>/`, describe the job in `docs/notes.md`, and open your coding agent in the folder. Core's rules and workflow skills are already there, so your agent profiles your files, drafts a contract for your approval, and builds tested stages one at a time. The lifecycle, step by step: the [Solution Guide](https://github.com/sebastientaggart/commissure/blob/main/commissure/kit/docs/guide.md#1-the-lifecycle).
 
 ## Small on Purpose
 
@@ -132,9 +132,7 @@ One machine, one SQLite file, and security from controls you already operate. Th
 ## Documentation & License
 
 - **[Why Commissure](https://github.com/sebastientaggart/commissure/blob/main/docs/why-commissure.md):** The case for it: what each guarantee means, how to see it, its limits, recommended deployment, and what's under the hood.
-- **[Solution Developer Guide](https://github.com/sebastientaggart/commissure/blob/main/commissure/kit/docs/solutions.md):** The lifecycle from the example to a release, operator vs. agent responsibilities, `recipe/tools/` fetchers, `intake/` curation, and roles.
-- **[Operator & Recipe Reference](https://github.com/sebastientaggart/commissure/blob/main/commissure/kit/docs/guide.md):** Solution layout, recipe authoring, CLI reference, graph entities/edges, review commands, releasing, and OCR setup.
-- **[Architecture & Core Concepts](https://github.com/sebastientaggart/commissure/blob/main/commissure/kit/docs/architecture.md):** Workspaces, source vs. parser drift, readability gates, stage staleness, `Evidence`, `Review`, and the graph of entities and edges.
+- **[Solution Guide](https://github.com/sebastientaggart/commissure/blob/main/commissure/kit/docs/guide.md):** The lifecycle from the example to a release, getting documents in, writing stages, running and inspecting, reviewing, keeping verdicts, testing, upgrading, and optional tools.
 - **[Rules for Recipe Authors](https://github.com/sebastientaggart/commissure/blob/main/commissure/kit/AGENTS.md):** Vocabulary and the invariants every recipe follows.
 - **[Contributing to Core](https://github.com/sebastientaggart/commissure/blob/main/docs/contributing.md):** Setup, working with coding agents on `commissure/`, verification order, and how changes reach `dev`.
 

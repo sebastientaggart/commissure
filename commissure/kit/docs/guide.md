@@ -1,41 +1,115 @@
-# Operator & Recipe Guide
+# Solution Guide
 
-This guide covers how to start a solution, write a recipe, run the CLI workflow, inspect and review results, keep the verdicts reviewers record, and release a solution.
+How to build, run, review, and release a solution. The rules every solution follows are in [`AGENTS.md`](../AGENTS.md); this guide is how to work within them. Where it names a core module (`commissure/cli.py`), the installed code is the authority.
 
 ---
 
-## 1. Solution Layout
+## 1. The Lifecycle
 
-Each solution is its own project and git repository, depending on the `commissure` package. `uvx commissure new <dir>` creates one (`--example` for a working example over a small corpus):
+A solution is its own git repository, with a `pyproject.toml` that depends on `commissure`. The work moves in steps, and the agent stops after each one for the operator to decide.
+
+0. **Try the example (no model).** Operator: `uvx commissure new demo --example && cd demo && uv sync`, then the commands in its `README.md`: four steps, then `uv run commissure serve` for the results and `/review`.
+1. **Start.** Operator: `uvx commissure new <dir>`, then `cd <dir> && git init && uv sync`. Fill in `docs/notes.md` and index reference docs in `docs/README.md`. The new recipe declares no stages and fails at startup on purpose.
+2. **Collect and curate.** Agent, when files must be downloaded: writes fetchers in `recipe/tools/` (section 3). Operator or subject expert: runs them or places files in `intake/<source>/`, checks the manifests, and curates before ingest.
+3. **Investigate** (skill [`investigate-solution`](../skills/investigate-solution/SKILL.md)). Agent: probes `intake/`, parses a scratch workspace in `/tmp`, runs `commissure recon`, fills in the contract sections of `AGENTS.md`, and stops. Operator: approves the contract, answers open questions, and approves thresholds and any `allow_remote=True`.
+4. **Build** (skill [`build-recipe-stage`](../skills/build-recipe-stage/SKILL.md)). Agent: builds one stage (or the `INTERFACE`) at a time in `recipe/`, runs it on a slice, adds tests it has shown can fail, updates the README's run commands, and stops. Operator or subject expert: inspects the outputs, grades random samples in `/review`, and approves the next stage.
+5. **Upgrade core** and 6. **Release:** section 9.
+
+The agent never patches a core bug or a missing feature in the solution's `.venv/`. It stops and drafts an upstream request (`AGENTS.md`, Boundaries).
+
+---
+
+## 2. Layout
+
+`uvx commissure new <dir>` creates a solution (`--example` for a working one over a small corpus):
 
 ```text
 <solution>/
   pyproject.toml  Name, version, and `commissure~=X.Y.Z`; uv.lock pins the exact version
-  AGENTS.md       The solution's contract: purpose, inputs, domain & quarantine rules, acceptance gate (CLAUDE.md imports it)
-  .agents/commissure/  Core's rules, these docs, and skills, for the installed version (never edited)
+  AGENTS.md       The solution's contract: purpose, inputs, domain and quarantine rules, acceptance gate (CLAUDE.md imports it)
+  .agents/commissure/  Core's rules, this guide, and skills, for the installed version (never edited)
   .agents/skills/, .claude/skills/  Links to core's skills, for Codex, Cursor, and others, and for Claude Code
   README.md       What the solution does and how to run it
   .gitignore      Excludes workspace/, intake documents, and secrets (.env)
   CHANGELOG.md    One entry per released version
   docs/           Reference documentation and notes, indexed in docs/README.md
-  intake/         Input documents, one subfolder per source to register (local; README tracked)
+  intake/         Input documents, one subfolder per source (local; README tracked)
   tests/          Solution tests and fixtures (uv run pytest)
   workspace/      state.db, blobs/, outputs/ (created by the first run; local)
   recipe/
-    recipe.py     Entry point: defines STAGES (ordered list of Stage declarations) and optional INTERFACE
+    recipe.py     Declares STAGES (an ordered list of Stage) and optional INTERFACE and LIMITS
     schema.py     Strict Pydantic payload models (ConfigDict(extra="forbid"))
-    extract.py    Per-item extraction → schema instance or RecordEnvelope
+    extract.py    Per-item extraction: a schema instance or a RecordEnvelope
     *.py          More stage modules as the recipe grows (group and run stages, deliverables, INTERFACE)
-    tools/        Optional pre-ingest fetchers/scripts that populate intake/ and read .env
+    tools/        Optional pre-ingest fetchers that populate intake/ and read .env
 ```
 
-The scaffolded `recipe/recipe.py` declares no stages and fails at startup on purpose until the operator populates `intake/` and `docs/` and an agent completes reconnaissance in the contract (`AGENTS.md`).
+A workspace holds one operational cycle, such as one review, one docket, or one month's submissions. When the cycle ends it stays as a self-contained archive that later code changes never touch.
+
+- **`state.db`:** one SQLite database in WAL mode: item versions, extracted text and its FTS5 index, runs, outcomes, records, evidence, the graph, the model call ledger and cache, and the review tables.
+- **`blobs/`:** the exact bytes of every ingested item, by SHA-256 (`blobs/<sha256[:2]>/<sha256>`). Parsers and stages read from here; source folders are never written to.
+- **`outputs/`:** files that deliverable stages write, each described by a record.
+- **`workspace.lock`:** held by writers (`run`, `prune`, `sources`). `inspect`, `recon`, `search`, `review`, and `/review` don't take it, so they work while a long stage runs.
 
 ---
 
-## 2. Writing a Recipe
+## 3. Getting Documents In
 
-Sibling modules inside `recipe/` import each other relatively (`from .schema import ...`) and import core types exclusively from `commissure.api` (plus optional helpers from `commissure.patterns`).
+### Collect, Curate, Ingest
+
+**Fetchers** (`recipe/tools/`) are pre-ingest scripts that download or import files into `intake/<source>/` and write `intake/manifests/<source>.json` (URL, timestamp, SHA-256, status). API keys they need live in a gitignored `.env`, documented in `.env.example` and read only by the fetcher. Stages never import `recipe/tools/` or read `intake/` directly. Build fetchers on `commissure.patterns.fetch`, which supplies the rules:
+
+- polite per-host spacing;
+- a source stops at its first bot challenge (exit 3, resumable; exit 1 if any source failed) and never poses as a browser;
+- PDF or HTML only, and never overwriting different bytes;
+- each page's own PDFs under the site's document `path_prefix`, otherwise the page as HTML;
+- `import_saved` for documents a person saves by hand when a site refuses scripts.
+
+A solution's fetcher lists only its own sources. Then:
+
+1. **Collect** raw files into one subfolder per source (`intake/<source>/`).
+2. **Curate** before the first ingest and after each refresh. A subject expert checks `intake/manifests/<source>.json` and moves out-of-scope or duplicate files to `intake/_excluded/<source>/`, logging each in `intake/_excluded/CURATION.md` (`YYYY-MM-DD  <source>/<file>  excluded: <reason>  (initials)`). Moving instead of deleting keeps the manifest entry, so fetchers don't download excluded files again.
+3. **Ingest** each curated subfolder on its own (`uv run commissure run --step ingest --source intake/<source> --role <role>`), never `intake/` as a whole. Re-ingesting after moving a file out records a tombstone, so outputs drop it.
+4. **Document** collection, manifest checks, curation, and processing for subject experts in the solution's `README.md`, or in a runbook in `docs/` indexed in `docs/README.md`.
+
+### Roles
+
+Every ingest stamps a recipe-defined `--role` (default `corpus`) on the folder's items, such as `policy_document` (authorities), `clearance_package` (a draft under review), or `context_report` (background reading). A stage sets `Stage(..., roles=("...",))` to process only the roles meant for it.
+
+### Sources and Versions
+
+Ingest maps each `(source, locator)` to append-only item versions, recording the bytes hash, size, role, run, the predecessor version, and a tombstone when a file disappears. A source folder inside the solution folder is stored as a relative path (`intake/<batch>`), so moving or renaming the solution folder keeps its identity. A folder outside it is stored as an absolute path. If that folder moves, rewrite the stored path in place, keeping source IDs, items, and verdicts:
+
+```sh
+uv run commissure sources relocate /old/path /new/path --dry-run --json
+uv run commissure sources relocate /old/path /new/path --json
+```
+
+If an ingest already ran at the new path and created a duplicate source, retire the duplicate first, then relocate the original. Retiring tombstones the source's current items and sets `sources.retired_at`; it refuses if anything downstream of the source has been reviewed.
+
+```sh
+uv run commissure sources retire <duplicate-source-id> --dry-run --json
+uv run commissure sources retire <duplicate-source-id> --json
+```
+
+### Probe, Parse, and Measure
+
+`commissure probe intake/<batch>` reads files on disk without a workspace. It reports file counts and extensions, table shapes (`possible_title_row`, `ragged_rows`, uncached formulas), DOCX heading problems (`heading_level_skips`, `possible_unstyled_headings`), and a readability verdict for each PDF page.
+
+`commissure run --step parse` runs the default parsers (`pdfplumber`, `docx`, `xlsx`, `csv`, `json`, `html`) in a bounded local process pool and stores text per item version, parser, and parser version, indexed for search. A parser's version includes a hash of its code and library versions, so an upgrade writes new rows beside the old ones.
+
+- **Readability gate:** every PDF page is judged from its structure, not its character count: font encodings, `/ToUnicode` maps, Adobe Glyph List mappings for Type 3 fonts, the share of decodable glyphs, and image coverage. A page that fails is recorded with a reason (`image_only`, `image_dominant`, `no_text_layer`, `font_without_unicode_map`, `undecodable_glyphs`, `full_page_image_under_text`) and never passed on as text. A sparse title page with valid fonts passes as `readable`; a scanned page with a short Bates stamp fails as `image_dominant`. Undecodable glyphs on an otherwise readable page become `U+FFFD` with an `unmapped_glyphs` diagnostic, never `(cid:N)` strings or control bytes.
+- **HTML:** the `html` parser reads one content root (`<main>`, else a single `<article>`, else `<body>` with `content_root_body`), drops navigation, scripts, forms, and hidden elements inside it (counted in `metadata.dropped`), and decodes by byte-order mark, then declared charset, then UTF-8 (`encoding_fallback` when it falls back to Windows-1252).
+- **OCR:** `commissure run --step parse --parser ocr` runs a local Tesseract binary over the pages the gate rejected. Its text is a `warning` with per-page `ocr` flags, confidence, and orientation detection (`ocr_rotated_180`). A stage uses OCR text only when it asks for it: `Stage(..., text=("ocr", "default"))`.
+- **Drift:** text is compared only under the same parser and parser version. A file whose bytes changed but whose text didn't (a touched PDF title, say) is classified `metadata_only`, not as a content change, and a parser upgrade is never mistaken for an edit upstream.
+
+`commissure recon` measures the parsed corpus without changing it: locator-parent counts, lines repeated across items (headers and footers), identical texts under one parser version, table first-row signatures, unreadable pages, and OCR confidence.
+
+---
+
+## 4. Writing Stages
+
+Modules in `recipe/` import each other relatively (`from .schema import ...`) and import core only from `commissure.api`, plus optional helpers from `commissure.patterns`.
 
 ```python
 # schema.py
@@ -79,8 +153,6 @@ def extract(ctx: RunContext, item: Item) -> Report | RecordEnvelope[Report]:
     )
 ```
 
-An item stage receives the parsed text as `item.text` and its layout as `item.structure`: `{"blocks": [...], "tables": [...], "metadata": {...}, "issues": [...]}`. Each block has a `kind` (`page`, `heading`, `paragraph`, `table`, `sheet`, `document`) and a half-open `start`/`end` into `item.text`, so a block's offsets are a ready `Evidence.span`; headings carry `level` and `heading_path`, PDF blocks a `page`, and page blocks a readability `status` (`readable`, `unreadable`, `blank`). For page counts and OCR confidence use `commissure.patterns.legibility(item.structure)`.
-
 ```python
 # recipe.py
 from commissure.api import Check, Group, RunContext, Stage
@@ -112,37 +184,74 @@ STAGES = [
 ]
 ```
 
-### Group and Run Stages, Deliverables
+An item stage gets the parsed text as `item.text` and its layout as `item.structure`: `{"blocks": [...], "tables": [...], "metadata": {...}, "issues": [...]}`. Each block has a `kind` (`page`, `heading`, `paragraph`, `table`, `sheet`, `document`) and a half-open `start`/`end` into `item.text`, so a block's offsets are a ready `Evidence.span`. Headings carry `level` and `heading_path`, PDF blocks a `page`, and page blocks a readability `status` (`readable`, `unreadable`, `blank`). For page counts and OCR confidence, use `commissure.patterns.legibility(item.structure)`.
 
-- **Group stages** (`subject="group"`, `group_by=...`) receive `group.items` for one group key; a **run stage** (`subject="run"`) receives one `Group` over every complete item. Incomplete items (no valid upstream record) land in `group.excluded` with a reason when `group_by` can place them from the locator or another field every item has; a `group_by` that reads upstream payloads can't place them, so they stay unplaced. Name what was excluded in the result rather than dropping it silently.
-- `ctx.map(fn, items)` runs per-item work inside a group or run stage on the run's bounded thread pool. Stages return a schema model or a `RecordEnvelope` and never touch SQLite.
-- **Deliverables** are ordinary run or group stages: they read upstream payloads in memory, write files into `ctx.outputs` (`<workspace>/outputs/<stage>/<run_id>/`), verify them structurally (exists, non-zero size, expected page/sheet/row counts, no external resource URLs), and return a record describing them. Template and brand files a stage reads are listed in `Stage(..., assets=(...))`, so editing one makes the stage stale.
+### Startup Checks
 
-### HTML Deliverables & Charts (`render_page`)
+Before touching the workspace, `load_recipe` refuses a recipe with missing or empty `STAGES`, a schema without `ConfigDict(extra="forbid")`, a `needs` that doesn't name an earlier stage of a compatible subject kind, an unknown parser name, or stage parameters that aren't JSON.
 
-Deliverable stages render body fragments through `render_page` (`commissure/deliver/html.py`), which wraps them in the shared offline shell (`report.css`, `report.js`, Source Sans 3, and optional `recipe/brand/brand.css`). `table[data-sortable]` gains a filter, a pager when the table is longer than 25 rows, and CSV download; `h2`–`h6` in the page fold until the next heading of the same or higher rank. Both need `report.js`, and without it the page is the full page.
+### Subjects: Item, Group, Run
 
-`report.css` provides `:root` chart tokens (overridable in `recipe/brand/brand.css`) and zero-JS HTML chart primitives so recipes never hard-code hex values or repurpose `--status-*` tokens as data series:
+- **`item`:** one `Item`, with its read-only blob `path`, `text`, `structure`, and validated `upstream` payloads. An item without parsed text or without valid, current upstream payloads is recorded as `skipped` (`no_text`, `text_stale`, `upstream_missing`, `upstream_not_valid`, `upstream_out_of_date`) instead of reaching stage code.
+- **`group`:** `group_by(item)` partitions complete items, and the stage gets `Group(key, items, excluded)` for one key.
+- **`run`:** once over the workspace, as `Group("run", items, excluded)`.
 
-- **Tokens:** `--chart-cat-1` to `--chart-cat-8` (OKLCH- and color-blind-validated categorical palette; leading 7 slots pass all-pairs separation) plus `--chart-cat-rest`, `--chart-series` (`var(--brand-primary)`), `--chart-seq-1` to `--chart-seq-5`, `--chart-div-neg` / `--chart-div-mid` / `--chart-div-pos`, `--chart-wash`, `--chart-band`, `--chart-grid`, `--chart-axis-ink`, `--chart-label-on-dark`, and `--chart-label-on-light`.
-- **HTML primitives (no JavaScript required):**
-  - 100% segmented bar and legend:
-    ```html
-    <div class="chart-segbar" role="img" aria-label="Category split">
-      <span class="chart-seg chart-on-dark" style="flex-grow: 48; background: var(--chart-cat-1);">48%</span>
-      <span class="chart-seg chart-on-light" style="flex-grow: 22; background: var(--chart-cat-2);">22%</span>
-      <span class="chart-seg chart-on-dark" style="flex-grow: 18; background: var(--chart-cat-3);">18%</span>
-      <span class="chart-seg chart-on-light" style="flex-grow: 12; background: var(--chart-cat-4);">12%</span>
-    </div>
-    <ul class="chart-legend">
-      <li><span class="chart-swatch" style="background: var(--chart-cat-1);"></span>Category A</li>
-      <li><span class="chart-swatch" style="background: var(--chart-cat-2);"></span>Category B</li>
-      <li><span class="chart-swatch" style="background: var(--chart-cat-3);"></span>Category C</li>
-      <li><span class="chart-swatch" style="background: var(--chart-cat-4);"></span>Category D</li>
-    </ul>
-    ```
-  - Ranked horizontal bar list: `.chart-bars > li` containing `.chart-bar-label`, `.chart-bar-track > .chart-bar`, and `.chart-bar-value`.
-- **Chart.js defaults (`scripts=("chart.umd.min.js",)`):** Passing `"chart.umd.min.js"` to `render_page` automatically includes `charts.js` right after it. `charts.js` reads `:root` tokens, sets `Chart.defaults` (page font, axis/grid ink, animation off, `index` hover tooltips without color boxes on single-series charts, 24px bar thickness cap with 4px top radius, 2px round-joined lines), colors datasets from `--chart-series` or `--chart-cat-*` (keyed by `dataset.key` via `CommissureCharts.colorFor(key, keys)`), and registers `CommissureCharts.capLabels` and `CommissureCharts.referenceLines`:
+In a group or run stage, an incomplete item lands in `group.excluded` with its reason when `group_by` can place it from the locator or another field every item has. A `group_by` that reads upstream payloads can't place it, so it stays unplaced. Name what was excluded in the result instead of dropping it. `ctx.map(fn, items)` runs per-item work inside a group or run stage on the run's bounded thread pool. Stages return a schema model or a `RecordEnvelope` and never touch SQLite.
+
+### Outcomes
+
+Every subject a stage touches gets one outcome:
+
+1. **`valid`:** the payload passed the stage's schema.
+2. **`warning`:** the payload passed, with diagnostics worth seeing (OCR text, a soft domain anomaly).
+3. **`quarantined`:** no record; a reason code and field-level diagnostics instead.
+4. **`skipped`:** the subject wasn't eligible (`no_text`, `upstream_not_valid`).
+
+The latest outcome and the latest valid one are kept apart. If a new version of an item is quarantined, its earlier valid record stays and shows as stale, never hidden.
+
+### Evidence
+
+A payload field of core's `Evidence` type is a checked pointer into the text the stage was given. Recipes never define their own.
+
+- `Evidence.span(item, start, end, kind=...)`: an exact slice of the text.
+- `Evidence.on_page(item, page, kind=...)`: one page.
+- `Evidence.whole_item(item, kind=...)`: the item as a whole.
+
+When the outcome is written, core checks that the subject owns the item, the text row is the one supplied, the offsets are in range, and the slice equals the quote. A mismatch fails the run as a recipe bug. Core, never the recipe, fills in the page, whether the text came from OCR, and the OCR confidence. A stage may carry an `Evidence` copied unchanged from an upstream record. When the recipe cleaned or decoded the text it quotes (HTML entities inside a JSON field), the evidence points at the whole item and says so in its `kind`; it never points at a near match.
+
+### Model Calls (`ctx.llm`)
+
+Write schemas, coercions, and extraction rules in plain Python first, and call a model only for what needs judgment. `ctx.llm.extract` and `ctx.llm.complete` are the only way a stage reaches a model.
+
+- **Local unless allowed:** a remote provider is refused unless the stage sets `params={"allow_remote": True}`, which the operator approves in the contract. A local model server is probed before the run starts, so a missing server fails at once with a clear message.
+- **Cached before validation:** raw responses are cached by content before the recipe's own checks run, so tightening a check later doesn't call the model again. Every call is logged with tokens, cost, latency, and status (`commissure inspect --call <id>` shows one).
+- **Tolerant in, strict out:** common formatting quirks in a response are coerced before strict validation against the schema. Transient errors retry with backoff, and repeated failures trip a circuit breaker.
+- **One worker on local models** by default (`workers=1`).
+
+A model that returns a quote doesn't make evidence: the stage finds the quote in `item.text` and builds `Evidence.span` from where it lands.
+
+### Deliverables
+
+A deliverable is an ordinary run or group stage. It reads upstream payloads in memory, writes files into `ctx.outputs` (`<workspace>/outputs/<stage>/<run_id>/`), checks them structurally (the file exists, isn't empty, has the expected pages, sheets, or rows, and no external resource URLs), and returns a record describing them. List the template and brand files it reads in `Stage(..., assets=(...))`, so editing one makes the stage stale.
+
+HTML deliverables render body fragments through `render_page` (`commissure/deliver/html.py`), which wraps them in the shared offline shell: `report.css`, `report.js`, Source Sans 3, and an optional `recipe/brand/brand.css`. With `report.js`, `table[data-sortable]` gets a filter, a pager over 25 rows, and CSV download, and `h2` to `h6` in the page fold until the next heading of the same or higher rank.
+
+`report.css` defines chart tokens on `:root` (override them in `brand.css`) and chart primitives that need no JavaScript, so recipes never hard-code colors or reuse `--status-*` tokens as data series:
+
+- **Tokens:** `--chart-cat-1` to `--chart-cat-8` (a categorical palette checked in OKLCH and for color blindness; the first 7 pass all-pairs separation) and `--chart-cat-rest`, `--chart-series` (`var(--brand-primary)`), `--chart-seq-1` to `--chart-seq-5`, `--chart-div-neg` / `--chart-div-mid` / `--chart-div-pos`, `--chart-wash`, `--chart-band`, `--chart-grid`, `--chart-axis-ink`, `--chart-label-on-dark`, and `--chart-label-on-light`.
+- **Segmented bar and legend:**
+  ```html
+  <div class="chart-segbar" role="img" aria-label="Category split">
+    <span class="chart-seg chart-on-dark" style="flex-grow: 48; background: var(--chart-cat-1);">48%</span>
+    <span class="chart-seg chart-on-light" style="flex-grow: 22; background: var(--chart-cat-2);">22%</span>
+  </div>
+  <ul class="chart-legend">
+    <li><span class="chart-swatch" style="background: var(--chart-cat-1);"></span>Category A</li>
+    <li><span class="chart-swatch" style="background: var(--chart-cat-2);"></span>Category B</li>
+  </ul>
+  ```
+- **Ranked bar list:** `.chart-bars > li` holding `.chart-bar-label`, `.chart-bar-track > .chart-bar`, and `.chart-bar-value`.
+- **Chart.js:** `render_page(..., scripts=("chart.umd.min.js",))` also loads `charts.js`, which reads the tokens and sets `Chart.defaults`: page font, axis and grid ink, no animation, `index` hover tooltips (no color boxes on single-series charts), bars capped at 24px with a 4px top radius, and 2px round-joined lines. It colors datasets from `--chart-series` or `--chart-cat-*` (keyed by `dataset.key` through `CommissureCharts.colorFor(key, keys)`) and registers the `capLabels` and `referenceLines` plugins:
   ```html
   <div class="chart-canvas"><canvas id="daily-counts"></canvas></div>
   <div class="chart-canvas"><canvas id="cumulative-share"></canvas></div>
@@ -166,115 +275,9 @@ Deliverable stages render body fragments through `render_page` (`commissure/deli
   </script>
   ```
 
----
+### Entities and Edges
 
-## 3. CLI Workflow & Reference
-
-Every command supports `--json` for structured agent consumption. `commissure run` writes live progress to `stderr` when it is a terminal (`--progress` / `--no-progress` override), so cron runs stay quiet. When invoked in a solution folder, `--recipe` and `--workspace` default to `./recipe` and `./workspace`.
-
-Deterministic exit codes apply across all commands:
-- `0`: Succeeded (or clean `noop` when all items are unchanged)
-- `1`: Run or gate failed
-- `2`: Usage, configuration, or recipe validation error
-- `3`: Workspace is locked by another writer
-
-### Step-by-Step Pipeline Execution
-
-```sh
-# 0. Start a new solution
-uvx commissure new <dir> --json
-cd <dir> && uv sync
-#    Verdicts recorded later exist only in workspace/state.db: plan their backup now
-#    (section 4, "Keeping Verdicts").
-
-# 1. Stateless structural reconnaissance on raw files (requires no workspace)
-uv run commissure probe intake/<batch> --json
-
-# 2. Ingest a folder as a source and classify byte drift
-#    (Sources under the solution folder are stored relatively as `intake/<batch>`;
-#     outside sources are stored as absolute paths.)
-uv run commissure run --step ingest --source intake/<batch> --role corpus --json
-
-#    If an outside source folder (or a workspace created with absolute source paths) moves,
-#    rewrite stored folder paths in place while keeping source IDs, items, and verdicts:
-uv run commissure sources relocate /old/path /new/path --dry-run --json
-uv run commissure sources relocate /old/path /new/path --json
-#    If an ingest already ran at the new path and created a duplicate source, retire the
-#    unreviewed duplicate (tombstoning its current items and setting sources.retired_at),
-#    then relocate the original source:
-uv run commissure sources retire <duplicate-source-id> --dry-run --json
-uv run commissure sources retire <duplicate-source-id> --json
-
-# 3. Parse current items into structured blocks, tables, and FTS5-indexed text
-uv run commissure run --step parse --json
-#    Optional: run Tesseract OCR over pages rejected by the readability gate
-uv run commissure run --step parse --parser ocr --json
-
-# 4. Measure corpus-wide text patterns (repeated headers/footers, duplicate texts, table headers)
-uv run commissure recon --json
-
-# 5. Iterate on a recipe stage over a small slice, then run to completion
-uv run commissure run --step extract --limit 10 --json
-uv run commissure run --step extract --json
-uv run commissure run --step consolidate --json
-```
-
-### Inspecting a Workspace (`commissure inspect` & `commissure recon`)
-`commissure inspect` opens `state.db` read-only without taking the workspace lock or running migrations, so it can run while `commissure run` is active:
-
-```sh
-# High-level workspace summary (sources, roles, runs, staleness, review exposure, drift,
-# issues, LLM calls). In a solution folder, or with --recipe, staleness compares the
-# recipe on disk, so an edit shows before any run.
-uv run commissure inspect --json
-
-# Compare multiple workspaces side by side
-uv run commissure inspect --workspace workspace-a --workspace workspace-b
-
-# Drill into one subject (by item key, group key, locator, or unique filename)
-uv run commissure inspect --subject item:26
-uv run commissure inspect --subject "report-2026.pdf"
-
-# Inspect a single cached LLM request and raw response
-uv run commissure inspect --call 14
-```
-
-"Review exposure" lists, per stage, how many current results are stale and why (`code 21 (recipe/extract.py changed), params 2`), the samples drawn from them, and how many verdicts the next run of the stage supersedes. Read it before rerunning a stage someone has reviewed (section 3, "What Invalidates Review Work").
-
-`--subject` displays every run that touched the subject, whether the original source file still matches the ingested blob, `#page=N` file links for parse diagnostics, extracted text per parser, current record payloads, and resolved `evidence_review` spans with surrounding context and OCR trust.
-
-`commissure recon` performs read-only corpus measurements over parsed text: locator-parent counts, repeated lines across items, identical `text_hash` sets under one `(parser, parser_version)`, table first-row signatures, unreadable pages, and OCR confidence distributions.
-
-### Searching Parsed Text (`commissure search`)
-Finds keyword and phrase hits in current parsed text via the SQLite FTS5 index (read-only, lock-free):
-
-```sh
-# Literal phrase search (default)
-uv run commissure search "program improvement" --json
-
-# FTS5 boolean query (--raw) or specific parser (--parser)
-uv run commissure search "budget AND (personnel OR fringe)" --raw --parser ocr --json
-```
-
-Hits return locator, parser, page, and character offsets. Stages can also call `ctx.search(...)` on the main thread.
-
-### Pruning Superseded Parses (`commissure prune`)
-Because a parser's version includes a hash of its source code and library versions, upgrading core or editing a parser causes the next `commissure run --step parse` to store new `extracted_text` rows beside the old ones. To clear superseded `text` and `structure` bodies that are not referenced by any `evidence` row while preserving `parser_version`, `text_hash`, drift classification, and stage staleness:
-
-```sh
-# 1. Back up workspace/state.db first (section 4, "Keeping Verdicts")
-# 2. Preview rows and bytes that would be cleared, by parser
-uv run commissure prune --dry-run --json
-
-# 3. Clear superseded unreferenced bodies and compact state.db with VACUUM
-#    (--vacuum requires free disk space roughly equal to state.db)
-uv run commissure prune --vacuum --json
-```
-
-Run `commissure prune` after parser changes or a core upgrade that re-parsed the corpus. Every newest row per `(item_version_id, parser)` and every row named by `evidence` is kept intact, so `current_text` and all reviewed evidence spans continue to resolve. Without `--vacuum`, `commissure prune` frees pages inside `state.db` and reports how many bytes `VACUUM` would reclaim.
-
-### Entities and Edges (graph)
-A stage emits graph rows beside its payload; core indexes them against the outcome, so only the current snapshot shows and a rerun supersedes it:
+Evidence says where one result came from; the graph says how results connect: which comments raise which topic, which document cites which authority, which rule superseded which. A stage returns graph rows beside its payload, and core keeps them in two generic tables. Core owns their shape and provenance; the recipe decides what each `kind` means.
 
 ```python
 return RecordEnvelope.valid(
@@ -287,13 +290,14 @@ return RecordEnvelope.valid(
 )
 ```
 
-An entity endpoint must name an entity in the same envelope; provenance (`item_version_ids`) must name item versions the subject owns: item stages default to their own, and a group or run stage must name at least one member on every entity and edge. Any of these mistakes fails the run. Read the current graph with `ctx.entities(...)` / `ctx.edges(...)` (main thread), or `view.entities(...)`, `view.edges(...)`, and `view.search(...)` in an `INTERFACE` render or action. Every row carries `stale` (its outcome is version, code, params, or input stale); a group or run stage's graph changes only when a run of it completes, so a run cut short by `--limit` or an interrupt leaves the previous graph current. `commissure inspect` summarizes current entities and edges per stage and kind.
+- An entity is named by `(kind, key)`, a stable key within its kind. An edge runs between entities or items, or to a `target_unresolved` reference kept as raw text.
+- An edge's entity endpoint must name an entity in the same envelope, and each row's provenance (`item_version_ids`) must name item versions the subject owns. Item stages default to their own; a group or run stage must name at least one member on every row. A mistake fails the run.
+- Rows belong to the outcome that carries them, so only the current snapshot shows: a rerun supersedes the old rows, a stale outcome's rows show `stale`, and an earlier run's graph stays in the archive. A group or run stage's graph changes only when a run of it completes, so a run cut short by `--limit` or an interrupt leaves the previous graph current.
+- Read the graph with `ctx.entities(...)` / `ctx.edges(...)` (main thread), with `view.entities(...)`, `view.edges(...)`, and `view.search(...)` in an `INTERFACE`, or in `commissure inspect`, which summarizes it per stage and kind.
 
-When the graph is about which authorities are still in effect (instruments that supersede, stay, vacate, or amend each other), use `commissure.patterns.currency` rather than writing the rules again: `resolve_currency` (the latest dated action decides, an undated one never overrides a dated one, a same-day tie goes to the most final verb and is flagged `same_day_actions`, a freshness stamp never outranks an action), `supersession_date`, `merge_claims` (one edge per source, kind, and target, never without evidence), `lineage` and `deciding_actors` (a citation already dead at issuance, dead only after, or undetermined when a date is unknown; never for a document that is itself a deciding actor; with the freshness-stamp trap only where it can mislead), and `graph_rows` (the same graph as `EntitySpec` / `EdgeSpec` rows with provenance). The recipe keeps its own identities, payload schemas, and domain exemptions. `commissure.patterns.legibility(item.structure)` gives an item's page, OCR-page, and unreadable-page counts and mean OCR confidence without reading the structure format directly.
+A graph row records which files it came from, not which words. An `EdgeSpec`'s `evidence` is unchecked free text, and review samples payload fields, not graph rows. So keep every link a reader relies on in the payload too, with its `Evidence`, where core checks the span and a `Check` can sample it; the graph row mirrors it for querying. The example solution does this: each topic is a `Mention` with checked evidence in the payload and an `about` edge in the graph, and `recipe/interface.py` reads it back. `view.edges(kind="about", target_key=("topic", t))` names the comments, and each edge's `source_item_key` is the `subject_key` of the comment's record, so the quote shown comes from the payload.
 
-Graph rows carry provenance, not proof: core checks which files a row came from, not its words, and an `EdgeSpec`'s `evidence` is unchecked free text. Keep every link a reader relies on in the payload too, with its `Evidence`, so core checks the span and a `Check` can sample it; the graph row mirrors it for `inspect`, `ctx.edges`, and the interface. The example solution does this at item level: each topic is a `Mention` with checked evidence in the payload and an `about` edge in the graph, and `recipe/interface.py` reads it back ("Comments by topic"): `view.edges(kind="about", target_key=("topic", t))` names the comments, and each edge's `source_item_key` is the `subject_key` of the comment's record, so the quote shown comes from the payload, not the row.
-
-A run stage that merges claims across files with `currency` follows the same shape. The `Evidence` here is copied unchanged from upstream records, which core accepts:
+**Authorities in effect.** When the graph tracks instruments that supersede, stay, vacate, or amend each other, use `commissure.patterns.currency` instead of writing the rules again. Its module docstring states them: `resolve_currency`, `supersession_date`, `merge_claims` (one edge per source, kind, and target, never without evidence), `lineage` and `deciding_actors`, and `graph_rows`. The recipe keeps its own identities, payload schemas, and domain exemptions. A run stage that merges claims across files keeps the merged edges in its payload with `Evidence` copied unchanged from upstream records, which core accepts:
 
 ```python
 from datetime import date
@@ -345,34 +349,106 @@ Stage(
 )
 ```
 
-`resolve_currency` and `lineage` then read the merged edges to decide which rules are in effect and whether a citation was already dead when made.
+`resolve_currency` and `lineage` then read the merged edges to decide which rules are in effect and whether a citation was already dead when it was made.
 
-### Reviewing Results (`commissure review` & `commissure serve`)
-Measures empirical accuracy on stage checks and parse page checks (`parse:unreadable_pages`, `parse:ocr_pages`). Samples and verdicts are human answers that exist only in `workspace/state.db`; back it up after every review session (section 4, "Keeping Verdicts"):
+---
+
+## 5. Running and Inspecting
+
+Every command takes `--json`. In a solution folder, `--recipe` and `--workspace` default to `./recipe` and `./workspace`. `commissure run` shows live progress on `stderr` when it's a terminal (`--progress` / `--no-progress` override), so cron runs stay quiet. Exit codes are the same everywhere:
+
+- `0`: succeeded, or a clean `noop` when nothing changed
+- `1`: the run or a gate failed
+- `2`: usage, configuration, or recipe error
+- `3`: another writer holds the workspace lock
+
+A typical sequence:
 
 ```sh
-# List declared checks and their current population sizes
-uv run commissure review checks
-
-# Draw a seeded random sample of 30 instances from a complete, non-stale stage snapshot
-uv run commissure review sample --check extract:/evidence --n 30 --seed 42 --reviewer alice
-
-# Step through pending instances in the terminal
-uv run commissure review next
-uv run commissure review record 12 correct --reviewer alice --note "Matches table row 3"
-
-# Record an ad-hoc spot check (logged, never counted in sample error rates)
-uv run commissure review spot --subject item:26 --check extract:/evidence --pointer /evidence
-
-# After a rerun: a new sample, then confirm earlier agreeing verdicts on identical instances
-uv run commissure review carry 13 --reviewer alice
-
-# View sample error rates, Wilson 95% intervals, and whether each sample is still current
-uv run commissure review report --json
+uv run commissure probe intake/<batch> --json
+uv run commissure run --step ingest --source intake/<batch> --role corpus --json
+uv run commissure run --step parse --json
+uv run commissure run --step parse --parser ocr --json   # optional
+uv run commissure recon --json
+uv run commissure run --step extract --limit 10 --json  # a slice first
+uv run commissure run --step extract --json
+uv run commissure run --step consolidate --json
 ```
 
-#### What Invalidates Review Work
-A verdict is on one result of one run. Any run of a stage writes new results for every subject it covers, stale or not, so each sample drawn from the old ones becomes **superseded**: `review report`, `/review`, and the run's own output say so, and its rate keeps describing the run it was drawn from. Draw a new sample, then `review carry` (or "Confirm" on `/review`) records the earlier verdicts on identical instances as yours, where they all agree. What makes results stale, and so forces that rerun before you can sample again:
+### Checkpoints and Gates
+
+- A stage checkpoints each subject in SQLite. An interrupted run or a slice (`--limit N`) resumes on the next invocation when the recipe fingerprint and parameters match; `--fresh` starts a new snapshot.
+- A run fails when it discovers nothing, attempts nothing, or quarantines every subject it attempted, unless the `Stage` allows it. A run where every item is unchanged succeeds as a `noop`.
+- A stage may add `gate(counts) -> list[str]` to enforce its own thresholds over `discovered`, `valid`, `warning`, `quarantined`, and `skipped`.
+
+### Staleness
+
+Each completed stage run is an append-only snapshot. Core fingerprints a stage from its declaration, its schema's JSON Schema, code it uses that's defined in `recipe.py`, and the bytes of `Stage.assets` and of every recipe module it reaches through relative imports. It hashes bytes, not behavior: a comment, an import order, or a formatter run changes the fingerprint. Each run records what it hashed, so `inspect` and `review` can name what changed.
+
+- Editing one stage's code marks only that stage's results `code` stale. Upstream stages aren't affected, and nothing needs a manual version bump.
+- Parameter changes, upstream results that changed, and new item versions are tracked separately, as `params`, `input`, and `version` stale.
+- `inspect` and `review` compare against the recipe on disk when they have it (`--recipe`, or a solution folder), so an edit shows before any run.
+
+### Inspect, Search, Prune
+
+`commissure inspect` reads `state.db` without the lock or migrations, so it works while a run is going:
+
+```sh
+uv run commissure inspect --json                      # sources, runs, staleness, review exposure, drift, issues, model calls
+uv run commissure inspect --only-errors               # just what was set aside, and why
+uv run commissure inspect --subject item:26           # one subject: by item key, group key, locator, or unique filename
+uv run commissure inspect --call 14                   # one cached model request and its raw response
+uv run commissure inspect --workspace a --workspace b # workspaces side by side
+```
+
+"Review exposure" lists, per stage, how many current results are stale and why (`code 21 (recipe/extract.py changed), params 2`), the samples drawn from them, and how many verdicts the next run supersedes. Read it before rerunning a stage someone has reviewed. `--subject` shows every run that touched the subject, whether the original file still matches the stored bytes, `#page=N` links for parse diagnostics, the text per parser, current payloads, and resolved evidence with surrounding context and OCR confidence.
+
+`commissure search` finds phrases in the current parsed text, with no lock and no model. Hits carry locator, parser, page, and character offsets. Stages can call `ctx.search(...)` on the main thread.
+
+```sh
+uv run commissure search "program improvement" --json
+uv run commissure search "budget AND (personnel OR fringe)" --raw --parser ocr --json   # FTS5 syntax
+```
+
+`commissure prune` clears the text of superseded parses after a parser change or a core upgrade that re-parsed the corpus. It keeps every row, its hash, drift classification, and staleness, the newest text per item version and parser, and any text that evidence points at.
+
+```sh
+uv run commissure prune --dry-run --json   # back up state.db first (section 7); this previews by parser
+uv run commissure prune --vacuum --json    # clear and compact; needs free disk about the size of state.db
+```
+
+Without `--vacuum`, prune frees pages inside `state.db` and reports what `VACUUM` would reclaim.
+
+---
+
+## 6. Reviewing Results
+
+A stage declares what a reviewer should judge as `Check(pattern, question)`, where `pattern` is a JSON Pointer into the payload (`"/quotes/*"`). Core adds parse checks of its own (`parse:unreadable_pages`, `parse:ocr_pages`).
+
+- Only a seeded random sample drawn from a complete, current stage snapshot counts toward an error rate. Spot checks are recorded and reported, never rated.
+- A rate is `wrong / (correct + wrong)` for one sample, always shown with its n and Wilson 95% interval.
+- Samples, instances, and verdicts are append-only; database triggers refuse updates and deletes. The latest verdict on an instance counts.
+- Verdicts exist only in `workspace/state.db`. Back it up after every review session (section 7).
+
+```sh
+uv run commissure review checks                          # declared checks and their sizes
+uv run commissure review sample --check extract:/evidence --n 30 --seed 42 --reviewer alice
+uv run commissure review next                            # grade in the terminal
+uv run commissure review record 12 correct --reviewer alice --note "Matches table row 3"
+uv run commissure review spot --subject item:26 --check extract:/evidence --pointer /evidence
+uv run commissure review carry 13 --reviewer alice       # after a rerun, on a new sample
+uv run commissure review report --json                   # rates, intervals, whether each sample is current
+```
+
+Or in the browser: `uv run commissure serve --port 8000`, then `/review`. It shows the question, the passage highlighted in context, and the original at the cited page. Originals are served under `Content-Security-Policy: sandbox`; PDFs, raster images, plain text, and JSON (as a collapsible tree) show inline, and anything else, HTML and SVG included, downloads.
+
+`serve` binds `127.0.0.1` and has no login, so reviewer names are whatever people type. Any other `--host` exposes the interface, its actions, and `/review` to anyone who can reach that address. Sharing belongs to the host (`AGENTS.md`, Boundaries): put a proxy with authentication in front, and give each solution its own origin (host or port), never a path prefix, because core's pages use root-relative URLs.
+
+A deliverable stage with `reads_review=True` reads the current rates with `ctx.review_report()`, which returns the review snapshot taken when the run was planned, so it can publish rates beside its findings. A new verdict makes that stage stale.
+
+### What Invalidates Review Work
+
+A verdict is on one result of one run. Any run of a stage writes new results for every subject it covers, stale or not, so each sample drawn from the old ones becomes **superseded**: `review report`, `/review`, and the run's own output say so, and the old rate keeps describing the run it was drawn from. Draw a new sample, then `review carry` (or Confirm on `/review`) records the earlier verdicts on identical instances as yours, where they all agree. What makes results stale, and so forces that rerun before you can sample again:
 
 | Change | Stale | Earlier verdicts | See it first |
 |---|---|---|---|
@@ -380,25 +456,54 @@ A verdict is on one result of one run. Any run of a stage writes new results for
 | `Stage(...)` declaration, payload schema, or code defined in `recipe.py` | that stage, `code` | carry where values are unchanged | `inspect` says which part |
 | A check's question | nothing | unaffected | |
 | Stage parameters (`--param`, or new `params=` defaults) | that stage, `params` | carry where values are unchanged | after the next run of any stage registers them |
-| A changed original, re-ingested | its results, `version`; downstream, `input` | checks over `Evidence` do not carry (evidence names the old version); other values carry where unchanged | `inspect` |
-| An upstream stage's rerun that changes what it produced | downstream, `input` | carry where values are unchanged | `inspect` |
-| A core upgrade that changes a parser version (text reparsed into new rows) | nothing, when the text is identical | checks over `Evidence` carry when bytes, extracted text, span, and page are unchanged; a different quote or page does not | upgrade notes in `CHANGELOG.md`; once migrated (`prune --dry-run`), `inspect` |
+| A changed original, re-ingested | its results, `version`; downstream, `input` | checks over `Evidence` don't carry (the evidence names the old version); other values carry where unchanged | `inspect` |
+| An upstream rerun that changes what it produced | downstream, `input` | carry where values are unchanged | `inspect` |
+| A core upgrade that changes a parser version (text reparsed into new rows) | nothing, when the text is identical | checks over `Evidence` carry when bytes, text, span, and page are unchanged; a different quote or page doesn't | the upgrade notes in `CHANGELOG.md`; once migrated (`prune --dry-run`), `inspect` |
 
-A partial rerun (`--limit`) supersedes the subjects it reran; a group or run stage's results change only when its run completes. A deliverable with `reads_review=True` sees each sample's state as `snapshot["status"]` in `ctx.review_report()`; its `lines` cover every sample, so a recipe that should not publish a superseded sample's rate filters on that status itself.
+A partial rerun (`--limit`) supersedes only the subjects it reran; a group or run stage's results change only when its run completes. In `ctx.review_report()`, each sample's state is `snapshot["status"]`, and `lines` cover every sample, so a deliverable that shouldn't publish a superseded sample's rate filters on that status.
 
-To review in the browser or interact with a recipe's local web `INTERFACE`:
+---
+
+## 7. Keeping Verdicts
+
+Verdicts are the one original in a workspace. Everything else can be rebuilt from `intake/` and the recipe, but samples and verdicts are people's answers, and they live only in `workspace/state.db`. A rebuilt workspace starts with an empty verdict log. Commissure doesn't back them up, for the same reason it doesn't schedule runs: backups belong to the system owner's tools.
+
+**Back up `state.db` with SQLite's own backup.** It makes a consistent copy even while `run` or `review` is writing:
 
 ```sh
-uv run commissure serve --port 8000
+sqlite3 workspace/state.db ".backup '/path/to/backups/state-$(date +%F).db'"
+# or, compacted (refuses to overwrite an existing file):
+sqlite3 workspace/state.db "VACUUM INTO '/path/to/backups/state-$(date +%F).db'"
+# or, without the sqlite3 binary (Windows, slim Linux images), Python's own sqlite3 through uv:
+uv run python -c "import sqlite3,sys; d=sqlite3.connect(sys.argv[2]); sqlite3.connect(sys.argv[1]).backup(d); d.close()" workspace/state.db "/path/to/backups/state-$(date +%F).db"
 ```
 
-Opening `/review` in the browser provides the full sampling and grading workflow side-by-side with the sandboxed original document opened at the cited page and character span.
+In PowerShell, write `$(Get-Date -Format yyyy-MM-dd)` for `$(date +%F)`. Close the destination as the Python line does; an unclosed one leaves `-wal` and `-shm` files beside the copy. Check each backup before relying on it. It should print `ok` and the live database's verdict count:
 
-`serve` binds `127.0.0.1` by default and has no login: reviewer names are whatever people type. Any other `--host` exposes the interface, its actions, and `/review` to everyone who can reach that address. Sharing a solution is the host's job (`AGENTS.md` Section 3): put a proxy with authentication in front, and give each solution its own origin (host or port), never a path prefix, because core's pages use root-relative URLs.
+```sh
+sqlite3 /path/to/backups/state-<date>.db "PRAGMA integrity_check; SELECT count(*) FROM verdicts;"
+uv run python -c "import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); print(c.execute('PRAGMA integrity_check').fetchone()[0], c.execute('SELECT count(*) FROM verdicts').fetchone()[0])" /path/to/backups/state-<date>.db
+```
 
-### Testing a Recipe (`commissure.testing`)
+Never copy a live `state.db` with `cp` or a file-sync tool. Committed changes can still sit in `state.db-wal`, and a copy without it is behind or corrupt. Point file-level backup tools (Time Machine, restic, rsync) at the `.backup` output, not the live database, or use a SQLite replicator such as Litestream for continuous copies.
 
-Commissure registers a `pytest` plugin (`commissure.testing`) that provides the `commissure_run` fixture (an instance of `commissure.testing.Pipeline` bound to `tmp_path / "workspace"` and the solution's `recipe/`). Use it instead of wrapping `CliRunner` or querying `current_outcomes` / `current_records` in raw SQL:
+`state.db` alone keeps every verdict. For a full restore without re-ingesting, also copy `blobs/` with any file tool, after the `state.db` backup. It holds the bytes the review page shows. Blobs are content-addressed, written under a temporary name, and never rewritten, so every blob the backup refers to is already in place.
+
+To restore, stop `run` and `serve`, move the old `state.db`, `state.db-wal`, and `state.db-shm` aside, and copy the backup in as `workspace/state.db`. A leftover `-wal` file beside a restored database can corrupt it.
+
+**Keep a text record in git (optional).** The verdict log is small even when `state.db` is gigabytes, and a dump of it is a readable, diffable record of who judged what:
+
+```sh
+sqlite3 workspace/state.db ".dump review_samples review_instances verdicts" > review/verdicts.sql
+```
+
+The tables are append-only and dump in row order, so each commit's diff is exactly the new samples and verdicts. The dump holds reviewer names and notes, and a solution's repository is its release, so commit it only where the client may see them. It's a record, not a restore path: its rows refer to this workspace's outcome ids and `item:<id>` subject keys, which a rebuilt workspace assigns differently, and it has no append-only triggers. Never load it into another workspace; restore from a database backup.
+
+---
+
+## 8. Testing a Solution
+
+Commissure registers a pytest plugin that provides the `commissure_run` fixture: a `commissure.testing.Pipeline` bound to `tmp_path / "workspace"` and the solution's `recipe/`. Use it instead of wrapping `CliRunner` or querying core's tables:
 
 ```python
 def test_extract_and_tally(commissure_run):
@@ -419,54 +524,25 @@ def test_extract_and_tally(commissure_run):
     assert tally["comments"] == 21
 ```
 
-For module-scoped pipelines (`tmp_path_factory`), construct `Pipeline(tmp / "workspace", ROOT / "recipe")` directly (`from commissure.testing import Pipeline`). Methods: `.load()`, `.ingest(source, role="corpus", *flags)`, `.parse(parser=None, *flags)`, `.stage(name, *flags)`, `.steps(*names)`, `.records(stage)`, `.review(subcommand, *args, reviewer=None)`, and `.workspace`. None of the runner methods assert on `.exit_code`, so tests can assert failure exit codes (`1`, `2`, `3`) directly.
+For a module-scoped pipeline (`tmp_path_factory`), build `Pipeline(tmp / "workspace", ROOT / "recipe")` directly (`from commissure.testing import Pipeline`). Its methods are `.load()`, `.ingest(source, role="corpus", *flags)`, `.parse(parser=None, *flags)`, `.stage(name, *flags)`, `.steps(*names)`, `.records(stage)`, `.review(subcommand, *args, reviewer=None)`, and `.workspace`. None of them assert on `.exit_code`, so a test can check for failure codes (`1`, `2`, `3`) directly.
 
 ---
 
-## 4. Keeping Verdicts
+## 9. Upgrading and Releasing
 
-Verdicts are the one original in a workspace. Everything else is rebuilt from `intake/` and the recipe, but samples and verdicts are human answers, and they live only in `workspace/state.db`. A rebuilt workspace starts with an empty verdict log. Commissure does not back them up, for the same reason it does not schedule runs: backups belong to the system owner's tools.
+### Upgrading Core
 
-**Back up `state.db` with SQLite's own backup.** It produces a consistent copy even while `run` or `review` is writing:
+The agent runs `uv lock --upgrade-package commissure && uv sync`, then `uv run commissure agent-kit`, which replaces `.agents/commissure/` with the new version's rules, guide, and skills. It reads every **Upgrading** entry in core's `CHANGELOG.md` since the old version and acts on the ones that apply, then:
 
-```sh
-sqlite3 workspace/state.db ".backup '/path/to/backups/state-$(date +%F).db'"
-# or, compacted (refuses to overwrite an existing file):
-sqlite3 workspace/state.db "VACUUM INTO '/path/to/backups/state-$(date +%F).db'"
-# or, without the sqlite3 binary (Windows, slim Linux images), Python's own sqlite3 through uv:
-uv run python -c "import sqlite3,sys; d=sqlite3.connect(sys.argv[2]); sqlite3.connect(sys.argv[1]).backup(d); d.close()" workspace/state.db "/path/to/backups/state-$(date +%F).db"
-```
+1. `uv run pytest`;
+2. if the release adds a schema migration, back up `state.db`, then `uv run commissure prune --dry-run` to migrate without running a stage;
+3. `uv run commissure inspect`, and report any stage the upgrade made stale and the verdicts its next run would supersede (section 6, "What Invalidates Review Work").
 
-In PowerShell, write `$(Get-Date -Format yyyy-MM-dd)` for `$(date +%F)`. Close the destination as the Python line does: an unclosed one leaves `-wal` and `-shm` files beside the copy. Check each backup before relying on it; it should print `ok` and the live database's verdict count:
+The operator reviews the diff (`uv.lock`, `.agents/commissure/`, recipe changes) and commits. To try an unreleased core change against a solution without touching its lock, a contributor with a core checkout runs `uv run --with-editable ../commissure pytest` from the solution.
 
-```sh
-sqlite3 /path/to/backups/state-<date>.db "PRAGMA integrity_check; SELECT count(*) FROM verdicts;"
-uv run python -c "import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); print(c.execute('PRAGMA integrity_check').fetchone()[0], c.execute('SELECT count(*) FROM verdicts').fetchone()[0])" /path/to/backups/state-<date>.db
-```
+### Releasing
 
-Never copy a live `state.db` with `cp` or a file-sync tool: committed changes can still sit in `state.db-wal`, and a copy without it is behind or corrupt. Point file-level backup tools (Time Machine, restic, rsync) at the `.backup` output, not at the live database, or use a SQLite replicator such as Litestream for continuous copies. `state.db` alone keeps every verdict; for a full restore without re-ingesting, copy `blobs/` with any file tool after the `state.db` backup (it holds the ingested bytes the review page shows; blobs are content-addressed, written under a temporary name, and never rewritten, so every blob the backup references is already in place).
-
-To restore, stop `run` and `serve`, move the old `state.db`, `state.db-wal`, and `state.db-shm` aside, and copy the backup in as `workspace/state.db`. A leftover `-wal` file beside a restored database can corrupt it.
-
-**Keep a text record in git (optional).** The verdict log is small even when `state.db` is gigabytes, and a dump of it is a readable, diffable record of who judged what:
-
-```sh
-sqlite3 workspace/state.db ".dump review_samples review_instances verdicts" > review/verdicts.sql
-```
-
-The tables are append-only and dump in row order, so each commit's diff is exactly the new samples and verdicts. It contains reviewer names and notes, and a solution's repository is its release, so commit it only where the client may see them. It is a record, not a restore path: its rows refer to this workspace's outcome ids and `item:<id>` subject keys, which a rebuilt workspace assigns differently, and it carries no append-only triggers. Never load it into another workspace; restore from a database backup.
-
----
-
-## 5. Working with Coding Agents
-
-See [`solutions.md`](solutions.md) for the step-by-step solution lifecycle (`commissure new`, `investigate-solution`, `build-recipe-stage`, upgrading core, releasing), operator vs. agent responsibilities, `recipe/tools/` fetchers, `intake/` curation, and roles.
-
----
-
-## 6. Releasing a Solution
-
-A solution's repository at a tag is its release: the client clones it (or receives `git archive` of the tag) and runs `uv sync`, then the commands in its `README.md`. `uv.lock` pins the exact `commissure` version, installed from PyPI.
+A solution's repository at a tag is its release. The client clones it (or receives a `git archive` of the tag), runs `uv sync`, then the commands in its `README.md`. `uv.lock` pins the exact `commissure` version, installed from PyPI. The agent proposes the version bump and a client-facing `CHANGELOG.md` entry and runs the tests; the operator commits, tags, and pushes or hands over the repository:
 
 ```sh
 # bump version in pyproject.toml, add its CHANGELOG.md entry, then:
@@ -474,25 +550,28 @@ uv run pytest
 git commit -am "Release 0.2.0" && git tag v0.2.0
 ```
 
-`intake/` and `workspace/` are never tracked, so client data never ships. Files that should stay home (internal notes) are left out of an archive with `export-ignore` in `.gitattributes`, or kept out of the repository.
+`intake/` and `workspace/` are never tracked, so client data never ships. Leave internal notes out of an archive with `export-ignore` in `.gitattributes`, or keep them out of the repository.
 
 ---
 
-## 7. Optional Tools: Tesseract (OCR), `docx` Extra & Git LFS
+## 10. Optional Tools
 
-### Pinning Tesseract for OCR
-The `ocr` parser drives a locally installed Tesseract binary (Apache-2.0). Install and pin it so routine OS upgrades do not silently change the `ocr` parser version and mark existing OCR workspaces stale:
+### Tesseract (OCR)
+
+The `ocr` parser drives a local Tesseract binary (Apache-2.0). Pin it, so a routine OS upgrade doesn't change the `ocr` parser version and mark OCR results stale:
 
 ```sh
 brew install tesseract   # Debian/Ubuntu: apt install tesseract-ocr && apt-mark hold tesseract-ocr
-brew pin tesseract       # Prevent routine `brew upgrade` from bumping the binary version
-tesseract --version      # Recorded in every ocr row, e.g. tesseract=5.5.3
+brew pin tesseract
+tesseract --version      # recorded in every ocr row, e.g. tesseract=5.5.3
 ```
 
-To upgrade Tesseract intentionally: `brew unpin tesseract && brew upgrade tesseract && brew pin tesseract`, then re-run `--parser ocr` on solutions that use OCR. Without Tesseract installed, everything else in Commissure works normally and `--parser ocr` exits `2` with an install hint.
+To upgrade on purpose: `brew unpin tesseract && brew upgrade tesseract && brew pin tesseract`, then rerun `--parser ocr` in solutions that use OCR. Without Tesseract, everything else works, and `--parser ocr` exits `2` with an install hint.
 
-### Word Template Deliverables (`commissure[docx]`)
-Core `commissure` dependencies are strictly permissive (MIT, BSD, Apache-2.0, ISC). Recipes that render `.docx` templates using `docxtpl` (LGPL-2.1-only) opt in by depending on `commissure[docx]` instead of `commissure` in the solution's `pyproject.toml`.
+### Word Templates (`commissure[docx]`)
 
-### Git LFS in Solution Repositories
-By default, solutions keep `intake/` and `workspace/` local to each machine. A solution repository that opts into tracking its corpus in git uses `.gitattributes` in that solution repo to store binaries in Git LFS (`brew install git-lfs && git lfs install`). The core `commissure` repository does not require Git LFS.
+Core's dependencies are permissive. A recipe that renders `.docx` templates with `docxtpl` (LGPL-2.1-only) opts in by depending on `commissure[docx]` instead of `commissure`. Reading Word files needs no extra.
+
+### Git LFS
+
+Solutions keep `intake/` and `workspace/` local by default. A solution that opts into tracking its corpus in git stores the binaries in Git LFS (`brew install git-lfs && git lfs install`, then `.gitattributes` in the solution).

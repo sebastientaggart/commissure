@@ -44,4 +44,4 @@ Complete every contract section (delete none), and keep each to the contract: pu
 - **Acceptance gate**: outcome count thresholds and any core fail-closed defaults tightened or relaxed.
 - **Definition of done**: operator verification checklist before outputs ship.
 
-Append `## Proposed stages` (stage name, subject, needs, roles, text, schema, one-line summary) and `## Open questions`. Stop and report findings for operator review—do not write `STAGES`, schemas, or stage code yet.
+Append `## Proposed stages` (stage name, subject, needs, roles, text, schema, one-line summary) and `## Open questions`. Stop and report findings for operator review. Don't write `STAGES`, schemas, or stage code yet.

@@ -85,7 +85,7 @@ Results must match strict schemas, so a stray field or a renamed key fails inste
 
 Every solution follows the same rules, layout, and review loop, so one team's solution is quick for another to review.
 
-**See it:** The example's `AGENTS.md` and `.agents/commissure/`, and the [Solution Developer Guide](../commissure/kit/docs/solutions.md).
+**See it:** The example's `AGENTS.md` and `.agents/commissure/`, and the [Solution Guide](../commissure/kit/docs/guide.md#1-the-lifecycle).
 
 ## Under the Hood
 
@@ -118,7 +118,7 @@ Everything except verdicts can be rebuilt from `intake/` and the recipe, though 
 
 **The stack:** Python 3.12+, Pydantic v2, and SQLite from the standard library (WAL mode, FTS5). pdfplumber and pypdfium2 read PDFs, python-docx and openpyxl read Office files, Tesseract does local OCR, pydantic-ai makes model calls, Typer and Rich run the CLI, and Jinja2 renders HTML.
 
-A complete stage, in code: the README's [How It Works](../README.md#how-it-works). Writing and running a solution: the [Operator & Recipe Reference](../commissure/kit/docs/guide.md).
+A complete stage, in code: the README's [How It Works](../README.md#how-it-works). Writing and running a solution: the [Solution Guide](../commissure/kit/docs/guide.md).
 
 ## Recommended Deployment
 
