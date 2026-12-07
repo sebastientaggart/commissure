@@ -5,6 +5,8 @@ A small recipe with an `INTERFACE` and one check (`cite:/quotes/*`) runs over JS
 PDF, and HTML and SVG files that are never parsed but must still be served safely.
 """
 
+import base64
+import hashlib
 import json
 import re
 import shutil
@@ -21,11 +23,13 @@ from pathlib import Path
 import pytest
 
 from commissure.api import page_external_resource_count
-from commissure.review_page import render_json_tree
+from commissure.review_page import render_json_tree, render_sanitized_html
 from commissure.serve import InterfaceApp, make_server
 from commissure.workspace import open_workspace
 
-PROBE = Path(__file__).parent / "fixtures" / "probe_corpus"
+FIXTURES = Path(__file__).parent / "fixtures"
+PROBE = FIXTURES / "probe_corpus"
+HOSTILE_HTML = FIXTURES / "hostile.html"
 CSS_QUOTE = (
     "Servers should never load url(https://cdn.example.com/a.css) or @import https://x.example"
 )
@@ -455,3 +459,227 @@ def test_a_superseded_sample_says_so_on_the_index_and_its_page(app, cli):
         detail = page(base, f"/review/sample/{sample_id}")
         assert f"Run {run_id} has replaced" in detail
         assert "its rate describes run" in detail and "can be carried" in detail
+
+
+def _assert_hostile_sanitized(html: str, headers: dict[str, str]) -> None:
+    assert page_external_resource_count(html) == 0
+    assert headers["content-type"] == "text/html; charset=utf-8"
+    assert headers["x-content-type-options"] == "nosniff"
+    assert headers["referrer-policy"] == "no-referrer"
+    assert headers["cache-control"] == "no-cache"
+
+    csp = headers["content-security-policy"]
+    assert "sandbox" in csp
+    assert "default-src 'none'" in csp
+    assert "base-uri 'none'" in csp
+    assert "form-action 'none'" in csp
+
+    styles = re.findall(r"<style>(.*?)</style>", html, re.S)
+    assert len(styles) == 1
+    digest = base64.b64encode(hashlib.sha256(styles[0].encode("utf-8")).digest()).decode("ascii")
+    assert f"style-src 'sha256-{digest}'" in csp
+    assert "<link" not in html.lower()
+
+    assert "Sanitized view: scripts, styles, images, and links removed." in html
+    body = html.split("<body", 1)[1]
+    lower_body = body.lower()
+    for forbidden in (
+        "<script",
+        "</script",
+        "<style",
+        "<link",
+        "<meta",
+        "<base",
+        "<iframe",
+        "<object",
+        "<embed",
+        "<form",
+        "<input",
+        "<button",
+        "<select",
+        "<option",
+        "<textarea",
+        "<svg",
+        "<math",
+        "<template",
+        "<noscript",
+        "<img",
+        "<a ",
+        "<custom-widget",
+        "onclick",
+        "onerror",
+        "onload",
+        "onmouseover",
+        "onfocus",
+        "onsubmit",
+        "javascript:",
+        "data:text/html",
+        "srcset",
+        "evil.example",
+        "hidden-comment-payload",
+        "hostile document title",
+        "svg-dropped",
+        "math-dropped",
+        "template-dropped",
+        "noscript-dropped",
+        "iframe-dropped",
+        "object-dropped",
+        "input-dropped",
+        "button-dropped",
+        "option-dropped",
+        "textarea-dropped",
+    ):
+        assert forbidden not in lower_body, f"{forbidden!r} survived in sanitized body"
+
+    for expected in (
+        "<h1>Public Comment on Draft Policy for Local Document Review Operations</h1>",
+        "<strong>local reviews</strong>",
+        "<em>readable</em>",
+        "<br>",
+        "<hr>",
+        "<div>First bare div block</div><div>Second bare div block</div>",
+        "<li>First list item</li>",
+        "<code>inline_code&#40;)</code>",
+        "url&#40;https://cdn.example.com/quoted.css)",
+        "&#64;import https://quoted.example",
+        "<pre>  preformatted\n    indentation</pre>",
+        '<th colspan="2">Summary</th>',
+        "<th>Bad Span</th>",
+        "<th>Huge Span</th>",
+        '<td rowspan="2">Group A</td>',
+        "the annual report",
+        "https://example.org/report",
+        "JS link label",
+        "Data link label",
+        "[image: Quarterly chart]",
+        "[image]",
+        "Unknown element text survives",
+        "Form wrapper content stays visible.",
+        "Unclosed paragraph before stray close tags",
+    ):
+        assert expected in body, f"{expected!r} missing from sanitized body"
+    assert body.count("https://example.org/same") == 1
+
+
+def test_html_originals_render_sanitized_in_the_review_frame_while_raw_stays_download(
+    cli, tmp_path, monkeypatch
+):
+    import commissure.review_page as rp
+
+    recipe = tmp_path / "recipe"
+    recipe.mkdir()
+    (recipe / "recipe.py").write_text(RECIPE, encoding="utf-8")
+    src = tmp_path / "src"
+    src.mkdir()
+    shutil.copy(HOSTILE_HTML, src / "hostile.html")
+    (src / "legacy.htm").write_text(
+        "<main><p>A legacy htm file with enough words for citation testing.</p></main>",
+        encoding="utf-8",
+    )
+    (src / "win1252.html").write_bytes(
+        b"<html><body><main><p>Caf\xe9 \x97 Windows twelve fifty two fallback text here.</p>"
+        b"</main></body></html>"
+    )
+    (src / "big.html").write_text(
+        "<html><body><p>" + ("word " * 500) + "</p></body></html>", encoding="utf-8"
+    )
+    shutil.copy(PROBE / "native.pdf", src / "letter.pdf")
+    (src / "evil.svg").write_text("<svg><script>alert(1)</script></svg>", encoding="utf-8")
+
+    ws_root = tmp_path / "workspace"
+    assert cli.ingest(ws_root, src)[0] == 0
+    assert cli("run", "--step", "parse", "--workspace", str(ws_root)).exit_code == 0
+    res = cli("run", "--step", "cite", "--workspace", str(ws_root), "--recipe", str(recipe))
+    assert res.exit_code == 0, res.output
+
+    ws = open_workspace(ws_root)
+    try:
+        versions = dict(ws.conn.execute("SELECT locator, item_version_id FROM current_items"))
+    finally:
+        ws.close()
+
+    ui = InterfaceApp(ws_root, recipe)
+    try:
+        with running(ui) as base:
+            assert draw(base, ui)[0] == 303
+            ws = open_workspace(ws_root)
+            try:
+                [instance_id] = ws.conn.execute(
+                    "SELECT i.id FROM review_instances i JOIN items it"
+                    " ON 'item:' || it.id = i.subject_key WHERE it.locator = 'hostile.html'"
+                ).fetchone()
+            finally:
+                ws.close()
+
+            inst = page(base, f"/review/instance/{instance_id}")
+            [src_attr] = re.findall(r'<iframe[^>]*src="([^"]+)"', inst)
+            assert src_attr == f"/review/html/{versions['hostile.html']}"
+            assert f'href="/review/original/{versions["hostile.html"]}"' in inst
+
+            # Raw bytes remain a sandboxed download, unchanged.
+            raw_status, raw_headers, raw_body = http(
+                base + f"/review/original/{versions['hostile.html']}"
+            )
+            assert raw_status == 200
+            assert raw_headers["content-security-policy"] == "sandbox"
+            assert raw_headers["content-type"] == "application/octet-stream"
+            assert raw_headers["content-disposition"].startswith(
+                'attachment; filename="hostile.html"'
+            )
+            assert raw_body == HOSTILE_HTML.read_bytes()
+
+            # Sanitized view strips hostile constructs and carries strict CSP.
+            status, headers, body = http(base + f"/review/html/{versions['hostile.html']}")
+            assert status == 200
+            _assert_hostile_sanitized(body.decode("utf-8"), headers)
+
+            # .htm works identically.
+            htm_page = page(base, f"/review/html/{versions['legacy.htm']}")
+            assert "A legacy htm file" in htm_page
+
+            # Windows-1252 fallback decodes and shows a visible note.
+            cp_page = page(base, f"/review/html/{versions['win1252.html']}")
+            assert "Café — Windows twelve fifty two fallback text here." in cp_page
+            assert "Windows-1252" in cp_page
+
+            # Non-HTML types are refused on /review/html/<version>.
+            assert http(base + f"/review/html/{versions['letter.pdf']}")[0] == 404
+            assert http(base + f"/review/html/{versions['evil.svg']}")[0] == 404
+            assert http(base + "/review/html/99999")[0] == 404
+
+            # Oversized HTML shows a clear message instead of rendering.
+            monkeypatch.setattr(rp, "HTML_MAX_BYTES", 500)
+            big_page = page(base, f"/review/html/{versions['big.html']}")
+            assert "Too large" in big_page
+    finally:
+        ui.shutdown()
+
+
+def test_sanitized_html_handles_unclosed_head_nested_drops_and_deep_nesting():
+    # Unclosed <head> must not swallow body content.
+    body, fell_back = render_sanitized_html(
+        b"<html><head><title>Dropped Title</title><meta charset='utf-8'><p>Visible body</p></html>"
+    )
+    assert not fell_back
+    assert "Dropped Title" not in body
+    assert "<p>Visible body</p>" in body
+
+    # Nested dropped subtrees (e.g. <svg> inside <svg>) stay dropped until the outer closes.
+    body, _ = render_sanitized_html(
+        b"<p>Before</p><svg><svg></svg><script>alert(1)</script>still-dropped</svg><p>After</p>"
+    )
+    assert "still-dropped" not in body and "alert" not in body
+    assert "<p>Before</p>" in body and "<p>After</p>" in body
+
+    # Deeply nested tags cannot hit RecursionError and close cleanly.
+    deep = b"<div>" * 1500 + b"leaf" + b"</div>" * 1500
+    body, _ = render_sanitized_html(deep)
+    assert "leaf" in body
+    assert body.count("<div>") == body.count("</div>") <= 64
+
+    # Declared charset (UTF-8 BOM and Windows-1252 meta) decodes without fallback note.
+    bom_body, fell_back = render_sanitized_html(b"\xef\xbb\xbf<p>caf\xc3\xa9</p>")
+    assert not fell_back and "café" in bom_body
+
+    declared_body, fell_back = render_sanitized_html(b'<meta charset="windows-1252"><p>caf\xe9</p>')
+    assert not fell_back and "café" in declared_body

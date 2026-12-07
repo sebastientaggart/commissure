@@ -7,6 +7,10 @@ Changes to Commissure core that a solution author may need to act on. A solution
 - **Added:** a new capability a solution may want to adopt, such as a helper graduated to `commissure/patterns/` that replaces code in a recipe.
 - History before 0.3.0 is in git.
 
+## Unreleased
+
+- **Added:** `/review` now shows `.html` and `.htm` originals inline in the instance viewer via `GET /review/html/<version>`, re-rendered with an allowlist into script-free markup under `Content-Security-Policy: sandbox; default-src 'none'` (with a hash-pinned inline stylesheet and zero subresource requests). Raw HTML bytes at `/review/original/<version>` remain a download, unchanged. No recipe changes; run `uv run commissure agent-kit` for the updated guide wording.
+
 ## 0.5.1
 
 - **Added:** `commissure new` and `commissure agent-kit` now also link core's skills from `.agents/skills/`, the shared project skills folder that Codex, Cursor, and most other agents read; `.claude/skills/` stays for Claude Code. A skill of the solution's own in either folder stays, and one with a kit skill's name is refused before any write.

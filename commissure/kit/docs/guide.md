@@ -440,7 +440,7 @@ uv run commissure review carry 13 --reviewer alice       # after a rerun, on a n
 uv run commissure review report --json                   # rates, intervals, whether each sample is current
 ```
 
-Or in the browser: `uv run commissure serve --port 8000`, then `/review`. It shows the question, the passage highlighted in context, and the original at the cited page. Originals are served under `Content-Security-Policy: sandbox`; PDFs, raster images, plain text, and JSON (as a collapsible tree) show inline, and anything else, HTML and SVG included, downloads.
+Or in the browser: `uv run commissure serve --port 8000`, then `/review`. It shows the question, the passage highlighted in context, and the original at the cited page. Originals are served under `Content-Security-Policy: sandbox`; PDFs, raster images, plain text, JSON (as a collapsible tree), and HTML (as a sanitized, script-free view under `default-src 'none'`) show inline, while raw HTML, SVG, Office documents, and everything else stay downloads.
 
 `serve` binds `127.0.0.1` and has no login, so reviewer names are whatever people type. Any other `--host` exposes the interface, its actions, and `/review` to anyone who can reach that address. Sharing belongs to the host (`AGENTS.md`, Boundaries): put a proxy with authentication in front, and give each solution its own origin (host or port), never a path prefix, because core's pages use root-relative URLs.
 

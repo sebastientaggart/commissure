@@ -187,7 +187,7 @@ class _TreeBuilder(HTMLParser):
 # --- decoding ----------------------------------------------------------------------------
 
 
-def _decode(raw: bytes) -> tuple[str, str, bool]:
+def decode_html(raw: bytes) -> tuple[str, str, bool]:
     """`(text, encoding, fell_back)`: BOM, then declared charset, then UTF-8."""
     for bom, enc in ((codecs.BOM_UTF8, "utf-8"), (codecs.BOM_UTF16_LE, "utf-16-le"),
                      (codecs.BOM_UTF16_BE, "utf-16-be")):  # fmt: skip
@@ -205,6 +205,9 @@ def _decode(raw: bytes) -> tuple[str, str, bool]:
     except UnicodeDecodeError:
         # Windows-1252 decodes every byte but five; those five are replaced and counted.
         return raw.decode("cp1252", errors="replace"), "cp1252", True
+
+
+_decode = decode_html
 
 
 # --- content root and blocks -------------------------------------------------------------
