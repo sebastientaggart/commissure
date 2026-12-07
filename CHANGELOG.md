@@ -7,6 +7,11 @@ Changes to Commissure core that a solution author may need to act on. A solution
 - **Added:** a new capability a solution may want to adopt, such as a helper graduated to `commissure/patterns/` that replaces code in a recipe.
 - History before 0.3.0 is in git.
 
+## Unreleased
+
+- **Added:** `commissure new` and `commissure agent-kit` now also link core's skills from `.agents/skills/`, the shared project skills folder that Codex, Cursor, and most other agents read; `.claude/skills/` stays for Claude Code. A skill of the solution's own in either folder stays, and one with a kit skill's name is refused before any write.
+- **Upgrading:** Run `uv run commissure agent-kit` and commit the new `.agents/skills/` links. If the solution already has a skill of its own in `.agents/skills/` named `investigate-solution` or `build-recipe-stage`, rename it first.
+
 ## 0.5.0
 
 - **Upgrading:** 0.5.0 is a minor release, so `commissure~=0.4.x` doesn't reach it. In each solution set `commissure~=0.5.0` in `pyproject.toml`, then `uv lock --upgrade-package commissure && uv sync && uv run commissure agent-kit && uv run pytest`. No schema migration. Rebuild deliverables and look at them once: the page shell changed (below).

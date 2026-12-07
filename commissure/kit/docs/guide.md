@@ -13,6 +13,7 @@ Each solution is its own project and git repository, depending on the `commissur
   pyproject.toml  Name, version, and `commissure~=X.Y.Z`; uv.lock pins the exact version
   AGENTS.md       The solution's contract: purpose, inputs, domain & quarantine rules, acceptance gate (CLAUDE.md imports it)
   .agents/commissure/  Core's rules, these docs, and skills, for the installed version (never edited)
+  .agents/skills/, .claude/skills/  Links to core's skills, for Codex, Cursor, and others, and for Claude Code
   README.md       What the solution does and how to run it
   .gitignore      Excludes workspace/, intake documents, and secrets (.env)
   CHANGELOG.md    One entry per released version

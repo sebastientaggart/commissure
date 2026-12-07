@@ -11,7 +11,8 @@ for the tokens in `TOKENS` and the names in `RENAMES`: the `_` prefix keeps the 
 own ignore rules, project file, and agent instructions from applying inside this package.
 
 The agent kit (`commissure/kit/`: core's rules for recipe authors, its docs, its skills) is
-copied to `.agents/commissure/` with `.claude/skills/<skill>` links into it. It is core's,
+copied to `.agents/commissure/` with `<skills dir>/<skill>` links into it, one skills dir per
+agent family (`SKILL_LINKS`). It is core's,
 tracked in the solution's git so an upgrade shows as a diff, and `commissure agent-kit`
 replaces it from the installed version. Nothing else in the solution is ever rewritten.
 """
@@ -32,9 +33,13 @@ HERE = Path(__file__).parent
 TEMPLATES = {"project": HERE / "project", "example": HERE / "example"}
 KIT = HERE.parent / "kit"
 KIT_DIR = Path(".agents") / "commissure"
-SKILLS_DIR = Path(".claude") / "skills"
-# A link is the kit's when it points here; any other skill in .claude/skills/ is the solution's.
-SKILL_LINK = "../../.agents/commissure/skills/"
+# Where agents look for project skills, and the link prefix from there into the kit: Claude
+# Code reads .claude/skills/; Codex, Cursor, and most others read the shared .agents/skills/.
+# A link is the kit's when it starts with its prefix; anything else there is the solution's.
+SKILL_LINKS = {
+    Path(".claude") / "skills": "../../.agents/commissure/skills/",
+    Path(".agents") / "skills": "../commissure/skills/",
+}
 RENAMES = {
     "_gitignore": ".gitignore",
     "_pyproject.toml": "pyproject.toml",
@@ -102,7 +107,7 @@ def scaffold_solution(target: Path, name: str | None = None, kind: str = "projec
         raise ScaffoldError(f"no template {kind!r}")
     sources = template_files(kind)
     planned = [target / rel for rel in sources]
-    planned += [target / KIT_DIR, *(target / SKILLS_DIR / s for s in kit_skills())]
+    planned += [target / KIT_DIR, *(target / rel for rel in _skill_paths())]
     clashes = [t for t in planned if t.exists() or t.is_symlink()]
     if clashes:
         shown = ", ".join(str(c.relative_to(target)) for c in clashes[:5])
@@ -139,30 +144,37 @@ def kit_skills() -> list[str]:
     return sorted(p.name for p in (KIT / "skills").iterdir() if (p / "SKILL.md").is_file())
 
 
+def _skill_paths() -> list[Path]:
+    return [d / s for d in SKILL_LINKS for s in kit_skills()]
+
+
 def _kit_links(project: Path) -> list[Path]:
-    skills = project / SKILLS_DIR
-    if not skills.is_dir():
-        return []
-    return [p for p in skills.iterdir() if p.is_symlink() and os.readlink(p).startswith(SKILL_LINK)]
+    links = []
+    for rel, prefix in SKILL_LINKS.items():
+        skills = project / rel
+        if skills.is_dir():
+            links += [
+                p for p in skills.iterdir() if p.is_symlink() and os.readlink(p).startswith(prefix)
+            ]
+    return links
 
 
 def write_kit(project: Path) -> list[Path]:
     """Replace `.agents/commissure/` with the installed kit and link its skills.
 
-    Only the kit folder and kit links are touched: a skill of the solution's own in
-    `.claude/skills/` stays, and one with a kit skill's name is refused before any write.
+    Only the kit folder and kit links are touched: a skill of the solution's own in a skills
+    dir stays, and one with a kit skill's name is refused before any write.
     """
     project = project.resolve()
-    ours = {p.name for p in _kit_links(project)}
+    ours = {p.relative_to(project) for p in _kit_links(project)}
     blocked = [
-        s
-        for s in kit_skills()
-        if s not in ours
-        and ((project / SKILLS_DIR / s).exists() or (project / SKILLS_DIR / s).is_symlink())
+        rel
+        for rel in _skill_paths()
+        if rel not in ours and ((project / rel).exists() or (project / rel).is_symlink())
     ]
     if blocked:
         raise ScaffoldError(
-            f"{SKILLS_DIR}/ already has a skill of its own named {', '.join(blocked)}; "
+            f"a skill of the solution's own has a kit skill's name ({blocked[0].as_posix()}); "
             "rename it, then rerun"
         )
     dest = project / KIT_DIR
@@ -182,8 +194,9 @@ def write_kit(project: Path) -> list[Path]:
         raise
     for link in _kit_links(project):
         link.unlink()
-    (project / SKILLS_DIR).mkdir(parents=True, exist_ok=True)
-    for skill in kit_skills():
-        (project / SKILLS_DIR / skill).symlink_to(SKILL_LINK + skill)
+    for rel, prefix in SKILL_LINKS.items():
+        (project / rel).mkdir(parents=True, exist_ok=True)
+        for skill in kit_skills():
+            (project / rel / skill).symlink_to(prefix + skill)
     files = [p.relative_to(project) for p in _files(dest)]
-    return files + [SKILLS_DIR / s for s in kit_skills()]
+    return files + _skill_paths()

@@ -79,7 +79,7 @@ A report may say "tests pass" only by naming the command it ran and its result.
 
 ## 6. Lifecycle & Skills
 
-Read the matching skill (`.agents/commissure/skills/`, linked in `.claude/skills/`) before starting:
+Read the matching skill (`.agents/commissure/skills/`, linked in `.claude/skills/` for Claude Code and `.agents/skills/` for other agents) before starting:
 
 | Task | How | Core rules |
 | --- | --- | --- |
