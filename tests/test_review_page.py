@@ -325,9 +325,7 @@ def test_verdicts_record_while_a_run_holds_the_workspace_and_the_page_does_not_p
     assert counts(app, "SELECT count(*) FROM verdicts") == 1
 
 
-def test_reviewer_cookie_overrides_env_and_unmigrated_db_shows_empty_state(
-    app, tmp_path, monkeypatch
-):
+def test_reviewer_cookie_overrides_env(app, monkeypatch):
     monkeypatch.setenv("COMMISSURE_REVIEWER", "Env Default")
     with running(app) as base:
         assert 'value="Env Default"' in page(base, "/review")
@@ -339,16 +337,36 @@ def test_reviewer_cookie_overrides_env_and_unmigrated_db_shows_empty_state(
             html = resp.read().decode("utf-8")
         assert 'value="Cookie Override"' in html
 
+
+def test_review_says_why_a_database_cannot_be_reviewed(app, tmp_path):
+    """Only a workspace with no database has nothing to review yet. One at another schema
+    version, or one that cannot be read, may hold verdicts: the page gives the reason and
+    the way forward, never an empty state that says to run a stage."""
+
+    def review_page(root):
+        ui = InterfaceApp(root, app.recipe_path)
+        try:
+            with running(ui) as base:
+                status, _, body = http(base + "/review")
+                return status, body.decode("utf-8")
+        finally:
+            ui.shutdown()
+
+    status, html = review_page(tmp_path / "fresh")
+    assert status == 200 and "Nothing to review yet" in html
+
     unmigrated = tmp_path / "unmigrated"
     ws = open_workspace(unmigrated)
     ws.conn.execute("PRAGMA user_version = 1")
     ws.close()
-    unmigrated_app = InterfaceApp(unmigrated, app.recipe_path)
-    try:
-        with running(unmigrated_app) as base:
-            assert "Nothing to review yet" in page(base, "/review")
-    finally:
-        unmigrated_app.shutdown()
+    status, text = review_page(unmigrated)
+    assert status == 500 and "schema version 1" in text and "prune --dry-run" in text
+
+    damaged = tmp_path / "damaged"
+    damaged.mkdir()
+    (damaged / "state.db").write_bytes(b"not a database " * 200)
+    status, text = review_page(damaged)
+    assert status == 500 and "not a database" in text
 
 
 def test_earlier_verdicts_count_only_once_confirmed_in_bulk(app):

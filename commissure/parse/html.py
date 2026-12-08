@@ -134,15 +134,25 @@ class Node:
 
     def find_all(self, tag: str) -> list[Node]:
         out: list[Node] = []
-        for c in self.children:
+        stack = list(reversed(self.children))
+        while stack:
+            c = stack.pop()
             if isinstance(c, Node):
                 if c.tag == tag:
                     out.append(c)
-                out += c.find_all(tag)
+                stack.extend(reversed(c.children))
         return out
 
     def text(self) -> str:
-        return "".join(c if isinstance(c, str) else c.text() for c in self.children)
+        parts: list[str] = []
+        stack = self.children[::-1]
+        while stack:
+            c = stack.pop()
+            if isinstance(c, str):
+                parts.append(c)
+            else:
+                stack.extend(reversed(c.children))
+        return "".join(parts)
 
 
 class _TreeBuilder(HTMLParser):
@@ -197,12 +207,13 @@ def decode_html(raw: bytes) -> tuple[str, str, bool]:
     enc = "utf-8"
     if declared:
         try:
-            enc = codecs.lookup(declared.group(1).decode("ascii")).name
+            info = codecs.lookup(declared.group(1).decode("ascii"))
+            enc = info.name if getattr(info, "_is_text_encoding", True) else "utf-8"
         except LookupError:
             enc = "utf-8"
     try:
         return raw.decode(enc), enc, False
-    except UnicodeDecodeError:
+    except (UnicodeDecodeError, LookupError):
         # Windows-1252 decodes every byte but five; those five are replaced and counted.
         return raw.decode("cp1252", errors="replace"), "cp1252", True
 
@@ -264,21 +275,35 @@ class _Walker:
             self.dropped[reason] = self.dropped.get(reason, 0) + 1
         return reason is not None
 
+    # `inline` and `walk` read the tree in document order from a stack of what is left to
+    # visit, not by calling themselves: markup nested thousands deep (elements never closed)
+    # is still a page to read, and recursion ends at the interpreter's limit.
+
     def inline(self, node: Node, pre: bool = False) -> str:
         """The text of an element read as one run: `<br>` is a line break, drops are dropped."""
         parts: list[str] = []
-        for c in node.children:
+        todo: list[Node | str] = node.children[::-1]
+        while todo:
+            c = todo.pop()
             if isinstance(c, str):
                 parts.append(c if pre else WS_RE.sub(" ", c))
             elif c.tag == "br":
                 parts.append("\n")
             elif not self.skip(c):
-                text = self.inline(c, pre)
-                parts.append(f" {text} " if c.tag in BLOCKS and not pre else text)
+                if c.tag in BLOCKS and not pre:
+                    # A block inside a run reads as a word break on both sides.
+                    parts.append(" ")
+                    todo.append(" ")
+                todo.extend(reversed(c.children))
         return "".join(parts)
 
     def walk(self, node: Node) -> None:
-        for c in node.children:
+        todo: list[Node | str | None] = node.children[::-1]  # None: flush after a block's children
+        while todo:
+            c = todo.pop()
+            if c is None:
+                self.flush()
+                continue
             if isinstance(c, str):
                 self.buffer.append(WS_RE.sub(" ", c))
                 continue
@@ -306,20 +331,22 @@ class _Walker:
             elif c.tag in PARAGRAPHS:
                 self.flush()
                 if any(isinstance(g, Node) and g.tag in BLOCKS for g in c.children):
-                    self.walk(c)  # a list item holding a nested list, a quote of paragraphs
-                    self.flush()
+                    # A list item holding a nested list, a quote of paragraphs.
+                    todo.append(None)
+                    todo.extend(reversed(c.children))
                 else:
                     self.buffer.append(self.inline(c))
                     self.flush()
             elif c.tag in BLOCKS:
                 self.flush()
-                self.walk(c)
-                self.flush()
+                todo.append(None)
+                todo.extend(reversed(c.children))
             else:
-                self.walk(c)  # inline element: its text joins the current paragraph
+                todo.extend(reversed(c.children))  # inline: its text joins the paragraph
 
     def table(self, node: Node) -> None:
         rows: list[list[str | None]] = []
+        width = 0
         for tr in node.find_all("tr"):
             if _nearest_table(tr) is not node:
                 continue  # a nested table's rows belong to its own cell
@@ -327,28 +354,38 @@ class _Walker:
             for cell in tr.children:
                 if isinstance(cell, Node) and cell.tag in ("td", "th") and not self.skip(cell):
                     row.append(_clean(self.inline(cell)).replace("\n", " "))
-                    span = cell.attrs.get("colspan") or "1"
-                    row += [None] * (max(1, int(span)) - 1 if span.isdigit() else 0)
+                    raw_span = (cell.attrs.get("colspan") or "1").strip()
+                    extra = (
+                        max(1, int(raw_span)) - 1
+                        if raw_span.isascii() and raw_span.isdigit()
+                        else 0
+                    )
+                    projected_width = max(width, len(row) + extra)
+                    projected_cells = self.table_cells + (len(rows) + 1) * projected_width
+                    if projected_cells > self.limits.max_table_cells:
+                        raise LimitExceeded(
+                            "too_many_cells",
+                            f"HTML tables exceed max_table_cells ({self.limits.max_table_cells})",
+                            actual=projected_cells,
+                            limit=self.limits.max_table_cells,
+                        )
+                    if extra:
+                        row += [None] * extra
             if row:
                 rows.append(row)
+                width = max(width, len(row))
+                if self.table_rows + len(rows) > self.limits.max_table_rows:
+                    raise LimitExceeded(
+                        "too_many_rows",
+                        f"HTML tables exceed max_table_rows ({self.limits.max_table_rows})",
+                        actual=self.table_rows + len(rows),
+                        limit=self.limits.max_table_rows,
+                    )
         if not rows:
             return
-        width = max(len(r) for r in rows)
         rows = [r + [None] * (width - len(r)) for r in rows]
         self.table_rows += len(rows)
         self.table_cells += len(rows) * width
-        for code, actual, limit in (
-            ("too_many_rows", self.table_rows, self.limits.max_table_rows),
-            ("too_many_cells", self.table_cells, self.limits.max_table_cells),
-        ):
-            if actual > limit:
-                what = code.removeprefix("too_many_")
-                raise LimitExceeded(
-                    code,
-                    f"HTML tables exceed max_table_{what} ({limit})",
-                    actual=actual,
-                    limit=limit,
-                )
         index = self.b.table(rows, heading_path=self.headings())
         self.b.block("table", rows_to_text(rows), table=index, heading_path=self.headings())
 

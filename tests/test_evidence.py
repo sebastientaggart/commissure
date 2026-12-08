@@ -15,6 +15,7 @@ from pathlib import Path
 
 import pytest
 
+from commissure.evidence import Evidence, EvidenceError, find
 from commissure.workspace import open_workspace, utc_now
 
 DEMO = Path(__file__).parent / "recipes" / "demo"
@@ -200,6 +201,21 @@ def test_a_page_the_text_does_not_have_fails_the_run(cli, ws_root, ocr_item):
     res = run(cli, ws_root, "cite", 'needle="Page"', "mode=page", "page=9")
     assert res.exit_code == 1
     assert "has no page 9" in res.output
+
+
+def test_page_evidence_built_without_its_text_row_fails_the_run(cli, ws_root, ocr_item):
+    """A page number means a page of one text row: `Evidence.on_page` names it."""
+    res = run(cli, ws_root, "cite", 'needle="Page"', "mode=bare_page", "page=2")
+    assert res.exit_code == 1, res.output
+    assert "names page 2 without text the stage was given" in res.output
+
+
+def test_evidence_inside_a_set_is_refused():
+    """A set has no position for a pointer, so evidence in one would go unchecked."""
+    ev = Evidence(kind="quote", item_version_id=1)
+    assert [p for p, _ in find({"cites": [ev], "tags": {"a", "b"}})] == ["/cites/0"]
+    with pytest.raises(EvidenceError, match="/cites is inside a set"):
+        list(find({"cites": {ev}}))
 
 
 @pytest.mark.parametrize(

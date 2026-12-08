@@ -462,8 +462,6 @@ def run_plan(
         )
     except BaseException as exc:  # Ctrl-C still leaves an honest ledger row
         cancel.set()
-        if plan.close is not None:
-            plan.close()
         result.status = "failed"
         err_msg = f"{type(exc).__name__}: {exc}"
         subj_tag = getattr(exc, "_failed_subject", None)
@@ -552,6 +550,7 @@ def _run(
             # A heartbeat before each model call; `current` stays as the loop set it, since
             # from worker threads the calling subject would flicker between subjects.
             on_before_call=(lambda _key: _emit()) if on_progress is not None else None,
+            cancel_event=cancel,
         )
     ctx = RunContext(
         result.run_id,
@@ -634,16 +633,26 @@ def _run(
                         if not isinstance(exc, (RunCancelled, SystematicModelFailure)):
                             exc._failed_subject = _subject_label(subj)  # type: ignore[attr-defined]
                         raise
-                    if llm is not None and llm.breaker_error is not None:
+                    # Held before the drain: it waits on workers still in flight, and one of
+                    # them can clear `breaker_error` when it unwinds a failure that was not
+                    # terminal (`extract_chunks`), leaving nothing to raise.
+                    tripped = llm.breaker_error if llm is not None else None
+                    if tripped is not None:
                         for pending_f in list(in_flight):
                             pending_f.cancel()
                         for pending_f, rem_subj in list(in_flight.items()):
                             in_flight.pop(pending_f, None)
                             if pending_f.cancelled():
                                 continue
-                            _write(conn, plan, result, rem_subj, pending_f.result())
+                            try:
+                                rem_env = pending_f.result()
+                            except Exception:
+                                # Another in-flight future failed; keep draining valid ones
+                                # before raising the circuit breaker.
+                                continue
+                            _write(conn, plan, result, rem_subj, rem_env)
                             _emit()
-                        raise llm.breaker_error
+                        raise tripped
                     if not cancel.is_set():
                         nxt = next(it, None)
                         if nxt is not None:

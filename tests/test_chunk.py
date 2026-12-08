@@ -331,3 +331,11 @@ def test_reduce_tree_folds_large_lists_in_bounded_batches():
     assert final.startswith("Reduced(")
     assert len(batch_inputs) >= 4
     assert pack_batches(["a", "b", "c"], "\n", budget_tokens=50) == ["a\nb\nc"]
+
+
+def test_find_verbatim_span_preserves_offsets_after_expanding_lowercase():
+    # "\u0130".lower() expands to 2 code points ("i\u0307"); offsets must still map back exactly.
+    src = "İstanbul is a city with many historic sites and monuments"
+    match = find_verbatim_span("many historic sites and monuments", src)
+    assert match is not None
+    assert src[match.start : match.end] == "many historic sites and monuments"

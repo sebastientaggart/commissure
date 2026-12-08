@@ -85,6 +85,22 @@ def test_repeated_line_is_listed_with_its_pages(cli, ws_root, corpus):
     assert locs["alpha/repeat.pdf"]["pages"] == [1, 2, 3]
 
 
+def test_repeated_line_counts_pages_across_files():
+    from commissure.recon import _repeated_lines
+
+    selected = [
+        {
+            "locator": f"doc{i}.pdf",
+            "parser": "pdfplumber",
+            "text": "HEADER LINE",
+            "structure": {"blocks": [{"kind": "page", "page": 1, "start": 0, "end": 11}]},
+        }
+        for i in (1, 2)
+    ]
+    [row] = _repeated_lines(selected, min_repeat=2)
+    assert (row["files"], row["pages"], row["occurrences"]) == (2, 2, 2)
+
+
 def test_identical_text_hash_group_names_both_locators(cli, ws_root, corpus):
     _prep(cli, ws_root, corpus)
     code, report, result = recon(cli, ws_root)

@@ -67,6 +67,9 @@ Opener = Callable[[urllib.request.Request, float], Response]
 
 
 def urllib_opener(req: urllib.request.Request, timeout: float) -> Response:
+    scheme = urllib.parse.urlsplit(req.full_url).scheme.lower()
+    if scheme not in ("http", "https"):
+        raise ValueError(f"unsupported URL scheme {scheme!r} in {req.full_url!r}")
     try:
         with urllib.request.urlopen(req, timeout=timeout) as r:
             headers = {k.lower(): v for k, v in r.headers.items()}
@@ -195,8 +198,12 @@ def save_document(folder: Path, name: str, resp: Response, kind: str = "pdf") ->
         return record | {"status": "unchanged" if old == sha else "changed_upstream"}
     folder.mkdir(parents=True, exist_ok=True)
     tmp = dest.with_name(dest.name + ".part")
-    tmp.write_bytes(resp.body)
-    tmp.replace(dest)
+    try:
+        tmp.write_bytes(resp.body)
+        tmp.replace(dest)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
     return record | {"status": "saved"}
 
 
@@ -239,10 +246,12 @@ def distinct_names(names: Sequence[str], urls: Sequence[str]) -> list[str]:
     share a file name in two folders; the first keeps its name, so a rerun names every file
     as before."""
     out: list[str] = []
+    seen: set[str] = set()
     for name, url in zip(names, urls, strict=True):
-        if name in out:
-            stem = name.removesuffix(".pdf")
+        if name in seen:
+            stem = name[:-4] if name.lower().endswith(".pdf") else name
             name = f"{stem}--{hashlib.sha256(url.encode()).hexdigest()[:8]}.pdf"
+        seen.add(name)
         out.append(name)
     return out
 
@@ -383,13 +392,20 @@ def import_saved(
             pages.setdefault(key, []).append(record | {"identified_by": "page"})
         else:
             unmatched.append(record)
+    # A file is its own document's when the slug is its whole name, else an attachment of
+    # the longest slug that starts it: "report" takes neither "report-2024.pdf" nor
+    # "report-2024-annex.pdf" from "report-2024".
+    ordered = sorted(listed.items())
+    slugs = {key: slug_of(key).lower() for key, _ in ordered}
+    own = {key: by_slug.pop(slug, []) for key, slug in slugs.items()}
+    attached: dict[str, list[dict]] = {key: [] for key in slugs}
+    for key in sorted(slugs, key=lambda k: len(slugs[k]), reverse=True):
+        for other in [k for k in by_slug if k.startswith(slugs[key] + "-")]:
+            attached[key] += by_slug.pop(other)
     docs: dict[str, dict] = {}
-    for key, entry in sorted(listed.items()):
-        slug = slug_of(key).lower()
-        own_pdf = by_slug.pop(slug, [])
-        pdfs = list(own_pdf)
-        for other in [k for k in by_slug if k.startswith(slug + "-")]:
-            pdfs += by_slug.pop(other)
+    for key, entry in ordered:
+        own_pdf = own[key]
+        pdfs = own_pdf + attached[key]
         saved_pages = pages.pop(key, [])
         status = "saved_manually" if pdfs or saved_pages else "missing"
         docs[key] = dict(entry) | {"pdfs": pdfs, "pages": saved_pages, "status": status}

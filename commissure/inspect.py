@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import stat
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -26,12 +27,11 @@ from commissure.staleness import (
 )
 from commissure.workspace import (
     BLOBS_DIR,
-    DB_NAME,
     MIGRATIONS,
     BlobStore,
     WorkspaceError,
+    open_readonly_workspace,
     resolve_source_uri,
-    schema_mismatch,
 )
 
 if TYPE_CHECKING:
@@ -84,19 +84,6 @@ _ISSUE_FIELDS = (
 )
 
 
-def open_readonly(db_path: Path) -> sqlite3.Connection:
-    """Open `db_path` for queries only. The connection cannot create or migrate it."""
-    uri = f"{db_path.resolve().as_uri()}?mode=ro"
-    try:
-        conn = sqlite3.connect(uri, uri=True, isolation_level=None)
-    except sqlite3.Error as exc:
-        raise WorkspaceError(f"cannot read {db_path}: {exc}") from exc
-    conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA query_only = ON")
-    conn.execute("PRAGMA busy_timeout = 5000")
-    return conn
-
-
 def inspect_workspaces(
     roots: list[Path],
     *,
@@ -140,22 +127,18 @@ def inspect_workspace(
     recipe on disk (as `review` and `serve` do), so an edit shows before any run; without
     it, only a run's registration of the stages moves `code_stale`."""
     root = root.resolve()
-    if not root.is_dir():
-        raise WorkspaceError(f"workspace path {root} is not a directory")
-    db_path = root / DB_NAME
-    if not db_path.is_file():
-        raise WorkspaceError(f"{root} has no {DB_NAME}")
-    conn = open_readonly(db_path)
+    conn = open_readonly_workspace(root, "inspect")
     try:
-        version = conn.execute("PRAGMA user_version").fetchone()[0]
-        if version != len(MIGRATIONS):
-            raise WorkspaceError(schema_mismatch(root, version, "inspect"))
+        version = len(MIGRATIONS)
         all_runs = _runs(conn, "runs")
         target_run_id = _resolve_run_selector(all_runs, run, stage=stage, only_errors=only_errors)
         call_detail = _call_detail(conn, call) if call is not None else None
         if run is None and call is not None and call_detail is not None:
             target_run_id = call_detail["run_id"]
         has_run_scope = run is not None or (call is not None and call_detail is not None)
+        # A selector that matched no run (`failed` when none failed) scopes to nothing, not
+        # to every run: run ids start at 1, so 0 matches no row.
+        scope_run_id = (target_run_id or 0) if has_run_scope else None
         subject_keys = (
             _resolve_subject_keys(conn, subject, root=root) if subject is not None else None
         )
@@ -182,11 +165,13 @@ def inspect_workspace(
 
         issues = [
             r
-            for r in _issues(conn)
-            if (not has_run_scope or r["run_id"] == target_run_id)
-            and _stage_matches(r["stage"], stage)
-            and (subject_keys is None or r["subject_key"] in subject_keys)
-            and (not only_errors or r["outcome"] == "quarantined")
+            for r in _issues(
+                conn,
+                run_id=scope_run_id,
+                subject_keys=subject_keys,
+                only_errors=only_errors,
+            )
+            if _stage_matches(r["stage"], stage)
         ]
         if limit is not None:
             issues = issues[-limit:]
@@ -200,12 +185,14 @@ def inspect_workspace(
 
         llm_calls = [
             r
-            for r in _llm_calls(conn)
-            if (call is None or r["id"] == call)
-            and (not has_run_scope or r["run_id"] == target_run_id)
-            and _stage_matches(r["stage"], stage)
-            and (subject_keys is None or r["subject_key"] in subject_keys)
-            and (not only_errors or r["status"] != "ok")
+            for r in _llm_calls(
+                conn,
+                call=call,
+                run_id=scope_run_id,
+                subject_keys=subject_keys,
+                only_errors=only_errors,
+            )
+            if _stage_matches(r["stage"], stage)
         ]
         if limit is not None:
             llm_calls = llm_calls[-limit:]
@@ -217,7 +204,7 @@ def inspect_workspace(
             "runs": runs,
             "latest_runs": _runs(conn, "latest_runs"),
             "outcomes": outcomes,
-            "graph": [r for r in _graph(conn) if _stage_matches(r["stage"], stage)],
+            "graph": [r for r in _graph(conn, fps) if _stage_matches(r["stage"], stage)],
             "drift": _drift(conn),
             "issues": issues,
             "llm_calls_by_run": llm_by_run,
@@ -232,14 +219,14 @@ def inspect_workspace(
             subj_outcomes = _subject_outcomes(
                 conn,
                 subject_keys,
-                run_id=target_run_id if has_run_scope else None,
+                run_id=scope_run_id,
                 stage=stage,
                 only_errors=only_errors,
             )
             if limit is not None:
                 subj_outcomes = subj_outcomes[-limit:]
             payload["subject_outcomes"] = subj_outcomes
-            payload["subject_detail"] = _subject_detail(conn, root, subject_keys)
+            payload["subject_detail"] = _subject_detail(conn, root, subject_keys, fps=fps)
         if call is not None:
             payload["call_detail"] = call_detail
         return payload
@@ -339,76 +326,28 @@ def render(report: dict[str, Any], console: Console) -> None:
                 for row in ws["issues"]
             ],
         )
-        _table(
-            console,
-            "LLM calls by run",
-            [
-                "run_id",
-                "stage",
-                "calls",
-                "ok",
-                "invalid",
-                "err",
-                "refused",
-                "cached",
-                "in_tok",
-                "out_tok",
-                "cost_usd",
-                "latency_ms",
-            ],
-            [
-                [
-                    row["run_id"],
-                    row["stage"],
-                    row["calls"],
-                    row["ok_calls"],
-                    row["invalid_calls"],
-                    row["transport_error_calls"],
-                    row["refused_calls"],
-                    row["cached_calls"],
-                    row["input_tokens"],
-                    row["output_tokens"],
-                    row["cost_usd"],
-                    row["latency_ms"],
-                ]
-                for row in ws["llm_calls_by_run"]
-            ],
+        _llm_cols = (
+            ("calls", "calls"),
+            ("ok", "ok_calls"),
+            ("invalid", "invalid_calls"),
+            ("err", "transport_error_calls"),
+            ("refused", "refused_calls"),
+            ("cached", "cached_calls"),
+            ("in_tok", "input_tokens"),
+            ("out_tok", "output_tokens"),
+            ("cost_usd", "cost_usd"),
+            ("latency_ms", "latency_ms"),
         )
-        _table(
-            console,
-            "LLM calls by model",
-            [
-                "provider",
-                "model",
-                "calls",
-                "ok",
-                "invalid",
-                "err",
-                "refused",
-                "cached",
-                "in_tok",
-                "out_tok",
-                "cost_usd",
-                "latency_ms",
-            ],
-            [
-                [
-                    row["provider"],
-                    row["model"],
-                    row["calls"],
-                    row["ok_calls"],
-                    row["invalid_calls"],
-                    row["transport_error_calls"],
-                    row["refused_calls"],
-                    row["cached_calls"],
-                    row["input_tokens"],
-                    row["output_tokens"],
-                    row["cost_usd"],
-                    row["latency_ms"],
-                ]
-                for row in ws["llm_calls_by_model"]
-            ],
-        )
+        for title, lead, rows in (
+            ("LLM calls by run", ("run_id", "stage"), ws["llm_calls_by_run"]),
+            ("LLM calls by model", ("provider", "model"), ws["llm_calls_by_model"]),
+        ):
+            _table(
+                console,
+                title,
+                [*lead, *(h for h, _ in _llm_cols)],
+                [[*(row[k] for k in lead), *(row[k] for _, k in _llm_cols)] for row in rows],
+            )
         _table(
             console,
             "LLM calls",
@@ -552,7 +491,7 @@ def _render_subject(console: Console, detail: dict[str, Any]) -> None:
     # what records point at.
     for ev in (e for e in detail["evidence"] if e["origin"] == "record"):
         where = escape(ev["locator"]) + (f" p. {ev['page']}" if ev["page"] else "")
-        trust = f"  [ocr, confidence {_short(ev['confidence'])}]" if ev["via_ocr"] else ""
+        trust = format_ocr_trust(ev["via_ocr"], ev["confidence"])
         copied = "  (copied from an upstream record)" if ev["copied"] else ""
         line(
             f"[bold]evidence {escape(ev['stage'])}[/bold] {escape(ev['pointer'])}  "
@@ -568,6 +507,8 @@ def _render_subject(console: Console, detail: dict[str, Any]) -> None:
             line(f"  in text   ...{escape(before)} [bold]{escape(span)}[/bold] {escape(after)}...")
         elif ev.get("pruned_at"):
             line(f"  in text   (pruned at {escape(ev['pruned_at'])}; check the original)")
+        elif ev["page"] is not None:
+            line(f"  in text   (page {ev['page']}: no exact span; check that page)")
         else:
             line("  in text   (the item as a whole: no exact span; search the original for it)")
         if ev["url"]:
@@ -590,6 +531,14 @@ def _finding_text(finding: dict[str, Any]) -> str:
 
 def _short(value: Any) -> str:
     return f"{value:.1f}" if isinstance(value, float) else str(value)
+
+
+def format_ocr_trust(via_ocr: bool, confidence: float | None) -> str:
+    if not via_ocr:
+        return ""
+    if isinstance(confidence, int | float):
+        return f"  [ocr, confidence {confidence:.1f}]"
+    return "  [ocr]"
 
 
 def _render_exposure(console: Console, ws: dict[str, Any]) -> None:
@@ -751,25 +700,55 @@ def _review_exposure(conn: sqlite3.Connection, recipe: Recipe | None) -> list[di
     return out
 
 
-def _graph(conn: sqlite3.Connection) -> list[dict[str, Any]]:
+def _graph(conn: sqlite3.Connection, fps: dict[str, str] | None = None) -> list[dict[str, Any]]:
     """Current entities and edges per (stage, kind); `unresolved` counts edge targets
     kept as raw text, `backed` edges linked to checked evidence (`EdgeSpec.backed_by`),
     `stale` rows whose emitting outcome is stale for any reason."""
-    stale = "sum(version_stale OR code_stale OR params_stale OR input_stale)"
+    fps = fps or {}
+    other_stale = "sum(ce.version_stale OR ce.params_stale OR ce.input_stale)"
+    any_stale = "sum(ce.version_stale OR ce.code_stale OR ce.params_stale OR ce.input_stale)"
     rows = conn.execute(
         f"""
-        SELECT stage, 'entity' AS "table", kind, count(*) AS n, NULL AS unresolved,
-               NULL AS backed, {stale} AS stale
-        FROM current_entities GROUP BY stage, kind
+        SELECT ce.stage, 'entity' AS "table", ce.kind, o.stage_fp, count(*) AS n,
+               NULL AS unresolved, NULL AS backed,
+               {any_stale} AS stale, {other_stale} AS non_code_stale
+        FROM current_entities ce JOIN outcomes o ON o.id = ce.outcome_id
+        GROUP BY ce.stage, ce.kind, o.stage_fp
         UNION ALL
-        SELECT stage, 'edge', kind, count(*), count(target_unresolved),
+        SELECT ce.stage, 'edge', ce.kind, o.stage_fp, count(*), count(ce.target_unresolved),
                sum(EXISTS (SELECT 1 FROM edge_evidence ee WHERE ee.edge_id = ce.edge_id)),
-               {stale}
-        FROM current_edges ce GROUP BY stage, kind
-        ORDER BY stage, "table" DESC, kind
+               {any_stale}, {other_stale}
+        FROM current_edges ce JOIN outcomes o ON o.id = ce.outcome_id
+        GROUP BY ce.stage, ce.kind, o.stage_fp
+        ORDER BY ce.stage, "table" DESC, ce.kind
         """
     ).fetchall()
-    return [dict(row) for row in rows]
+    out: dict[tuple[str, str, str], dict[str, Any]] = {}
+    for r in rows:
+        key = (r["stage"], r["table"], r["kind"])
+        if r["stage"] in fps:
+            row_stale = r["n"] if r["stage_fp"] != fps[r["stage"]] else r["non_code_stale"]
+        else:
+            row_stale = r["stale"]
+        agg = out.get(key)
+        if agg is None:
+            out[key] = {
+                "stage": r["stage"],
+                "table": r["table"],
+                "kind": r["kind"],
+                "n": r["n"],
+                "unresolved": r["unresolved"],
+                "backed": r["backed"],
+                "stale": row_stale,
+            }
+        else:
+            agg["n"] += r["n"]
+            agg["stale"] += row_stale
+            if agg["unresolved"] is not None and r["unresolved"] is not None:
+                agg["unresolved"] += r["unresolved"]
+            if agg["backed"] is not None and r["backed"] is not None:
+                agg["backed"] += r["backed"]
+    return list(out.values())
 
 
 def _drift(conn: sqlite3.Connection) -> list[dict[str, Any]]:
@@ -784,11 +763,53 @@ def _drift(conn: sqlite3.Connection) -> list[dict[str, Any]]:
     return [dict(row) for row in rows]
 
 
-def _issues(conn: sqlite3.Connection) -> list[dict[str, Any]]:
+def _filter_clause(
+    *,
+    call: int | None = None,
+    run_id: int | None = None,
+    subject_keys: set[str] | None = None,
+    error_cond: str | None = None,
+) -> tuple[str, list[Any]] | None:
+    """Build `(WHERE clause, params)`, or `None` when an empty `subject_keys` matches nothing."""
+    where: list[str] = []
+    params: list[Any] = []
+    if call is not None:
+        where.append("id = ?")
+        params.append(call)
+    if run_id is not None:
+        where.append("run_id = ?")
+        params.append(run_id)
+    if subject_keys is not None:
+        if not subject_keys:
+            return None
+        ordered = sorted(subject_keys)
+        where.append(f"subject_key IN ({','.join('?' * len(ordered))})")
+        params.extend(ordered)
+    if error_cond is not None:
+        where.append(error_cond)
+    return ((" WHERE " + " AND ".join(where)) if where else ""), params
+
+
+def _issues(
+    conn: sqlite3.Connection,
+    *,
+    run_id: int | None = None,
+    subject_keys: set[str] | None = None,
+    only_errors: bool = False,
+) -> list[dict[str, Any]]:
+    built = _filter_clause(
+        run_id=run_id,
+        subject_keys=subject_keys,
+        error_cond="outcome = 'quarantined'" if only_errors else None,
+    )
+    if built is None:
+        return []
+    clause, params = built
     columns = ", ".join(_ISSUE_FIELDS)
     rows = []
     for row in conn.execute(
-        f"SELECT {columns} FROM outcome_issues ORDER BY run_id, stage, subject_key"
+        f"SELECT {columns} FROM outcome_issues{clause} ORDER BY run_id, stage, subject_key",
+        params,
     ):
         item = dict(row)
         item["diagnostics"] = _json_value(item["diagnostics"])
@@ -806,11 +827,28 @@ def _llm_calls_by_model(conn: sqlite3.Connection) -> list[dict[str, Any]]:
     return [dict(row) for row in rows]
 
 
-def _llm_calls(conn: sqlite3.Connection) -> list[dict[str, Any]]:
+def _llm_calls(
+    conn: sqlite3.Connection,
+    *,
+    call: int | None = None,
+    run_id: int | None = None,
+    subject_keys: set[str] | None = None,
+    only_errors: bool = False,
+) -> list[dict[str, Any]]:
+    built = _filter_clause(
+        call=call,
+        run_id=run_id,
+        subject_keys=subject_keys,
+        error_cond="status != 'ok'" if only_errors else None,
+    )
+    if built is None:
+        return []
+    clause, params = built
     rows = conn.execute(
         "SELECT id, run_id, stage, subject_key, provider, model, status, input_tokens,"
         " output_tokens, cost_usd, latency_ms, repairs_count, cached, error, created_at"
-        " FROM llm_calls ORDER BY id"
+        f" FROM llm_calls{clause} ORDER BY id",
+        params,
     ).fetchall()
     return [dict(row) for row in rows]
 
@@ -929,13 +967,19 @@ def _subject_run_ids(conn: sqlite3.Connection, keys: set[str]) -> set[int]:
     return {r[0] for r in rows}
 
 
-def _subject_detail(conn: sqlite3.Connection, root: Path, keys: set[str]) -> dict[str, Any]:
+def _subject_detail(
+    conn: sqlite3.Connection,
+    root: Path,
+    keys: set[str],
+    *,
+    fps: dict[str, str] | None = None,
+) -> dict[str, Any]:
     """Everything needed to check a subject by hand: originals, pages, texts, records, evidence."""
     blobs = BlobStore(root / BLOBS_DIR)
     return {
         "keys": sorted(keys),
         "items": [_item_detail(conn, blobs, v) for v in _subject_item_versions(conn, keys)],
-        "records": _subject_records(conn, keys),
+        "records": _subject_records(conn, keys, fps=fps),
         "evidence": _subject_evidence(conn, keys, root=root),
     }
 
@@ -943,63 +987,55 @@ def _subject_detail(conn: sqlite3.Connection, root: Path, keys: set[str]) -> dic
 _CONTEXT_CHARS = 80  # text shown on each side of a span
 
 
-def _subject_evidence(
+def _context_sql(alias: str) -> str:
+    return (
+        f"CASE WHEN {alias}.span_start IS NOT NULL AND t.pruned_at IS NULL THEN substr(t.text,"
+        f" max({alias}.span_start - {_CONTEXT_CHARS}, 0) + 1,"
+        f" {alias}.span_start - max({alias}.span_start - {_CONTEXT_CHARS}, 0)) END"
+        f" AS context_before,"
+        f" CASE WHEN {alias}.span_start IS NOT NULL AND t.pruned_at IS NULL"
+        f" THEN substr(t.text, {alias}.span_end + 1, {_CONTEXT_CHARS}) END AS context_after"
+    )
+
+
+def _build_evidence_entries(
     conn: sqlite3.Connection,
-    keys: set[str],
+    rows: list[sqlite3.Row],
     *,
     root: Path | None = None,
-    under: str | None = None,
 ) -> list[dict[str, Any]]:
-    """The subject's current evidence (`evidence_review`), ready to check against the original.
+    """Evidence rows as entries ready to check against the original.
 
     Each record pointer comes with what it supports (the payload object holding it, minus
     the evidence itself), the span with text on either side, and a page link while the
-    original still matches the ingested bytes. Parse page evidence is listed too. `under`
-    keeps only record pointers at or below one payload pointer (one judged field).
+    original still matches the ingested bytes.
 
-    Context is sliced in SQL and each payload decoded once: one comment can carry over a
-    thousand pointers into a few large texts, and per-row Python work took seconds.
+    The caller slices context in SQL and each payload is decoded once: one comment can carry
+    over a thousand pointers into a few large texts, and per-row Python work took seconds.
     """
-    ordered = sorted(keys)
-    marks = ",".join("?" * len(ordered))
-    where, params = f"er.subject_key IN ({marks})", list(ordered)
-    if under is not None:
-        where += " AND er.origin = 'record' AND (er.pointer = ? OR substr(er.pointer, 1, ?) = ?)"
-        params += [under, len(under) + 1, under + "/"]
-    rows = conn.execute(
-        f"""
-        SELECT er.*, v.size_bytes, o.record_id, t.pruned_at,
-               CASE WHEN er.span_start IS NOT NULL AND t.pruned_at IS NULL THEN substr(t.text,
-                    max(er.span_start - {_CONTEXT_CHARS}, 0) + 1,
-                    er.span_start - max(er.span_start - {_CONTEXT_CHARS}, 0)) END
-                   AS context_before,
-               CASE WHEN er.span_start IS NOT NULL AND t.pruned_at IS NULL
-                    THEN substr(t.text, er.span_end + 1, {_CONTEXT_CHARS}) END AS context_after
-        FROM evidence_review er
-        JOIN item_versions v ON v.id = er.item_version_id
-        JOIN outcomes o ON o.id = er.outcome_id
-        LEFT JOIN extracted_text t ON t.id = er.extracted_text_id AND er.span_start IS NOT NULL
-        WHERE {where}
-        ORDER BY er.stage, er.subject_key, er.origin DESC, er.evidence_id, er.page, er.kind
-        """,
-        params,
-    ).fetchall()
+    record_ids = sorted(
+        {r["record_id"] for r in rows if r["origin"] == "record" and r["record_id"]}
+    )
     payloads: dict[int, Any] = {}
-    for record_id in {r["record_id"] for r in rows if r["origin"] == "record"}:
-        payloads[record_id] = _json_value(
-            conn.execute("SELECT payload FROM records WHERE id = ?", (record_id,)).fetchone()[0]
-        )
-    statuses: dict[str, tuple[str | None, str | None]] = {}
+    if record_ids:
+        marks = ",".join("?" * len(record_ids))
+        for rec_id, raw in conn.execute(
+            f"SELECT id, payload FROM records WHERE id IN ({marks})", record_ids
+        ):
+            payloads[rec_id] = _json_value(raw)
+    statuses: dict[tuple[str, int | None], tuple[str | None, str | None]] = {}
     out = []
     for r in rows:
         source_uri = (
             resolve_source_uri(r["source_uri"], root) if root is not None else r["source_uri"]
         )
         original = Path(source_uri) / r["locator"]
-        if str(original) not in statuses:
+        cache_key = (str(original), r["size_bytes"])
+        if cache_key not in statuses:
             status = _original_status(original, r["size_bytes"])
-            statuses[str(original)] = (status, original.as_uri() if status == "present" else None)
-        status, link = statuses[str(original)]
+            uri = original.resolve().as_uri() if status == "present" else None
+            statuses[cache_key] = (status, uri)
+        status, link = statuses[cache_key]
         entry = {
             k: r[k]
             for k in (
@@ -1021,6 +1057,133 @@ def _subject_evidence(
     return out
 
 
+def _subject_evidence(
+    conn: sqlite3.Connection,
+    keys: set[str],
+    *,
+    root: Path | None = None,
+    under: str | None = None,
+) -> list[dict[str, Any]]:
+    """The subject's current evidence (`evidence_review`), ready to check against the original.
+
+    Parse page evidence is listed too. `under` keeps only record pointers at or below one
+    payload pointer (one judged field).
+    """
+    ordered = sorted(keys)
+    marks = ",".join("?" * len(ordered))
+    where, params = f"er.subject_key IN ({marks})", list(ordered)
+    if under is not None:
+        where += " AND er.origin = 'record' AND (er.pointer = ? OR substr(er.pointer, 1, ?) = ?)"
+        params += [under, len(under) + 1, under + "/"]
+    rows = conn.execute(
+        f"""
+        SELECT er.*, v.size_bytes, o.record_id, t.pruned_at, {_context_sql("er")}
+        FROM evidence_review er
+        JOIN item_versions v ON v.id = er.item_version_id
+        JOIN outcomes o ON o.id = er.outcome_id
+        LEFT JOIN extracted_text t ON t.id = er.extracted_text_id AND er.span_start IS NOT NULL
+        WHERE {where}
+        ORDER BY er.stage, er.subject_key, er.origin DESC, er.evidence_id, er.page, er.kind
+        """,
+        params,
+    ).fetchall()
+    return _build_evidence_entries(conn, rows, root=root)
+
+
+def _outcome_evidence(
+    conn: sqlite3.Connection,
+    outcome_id: int,
+    *,
+    root: Path | None = None,
+    under: str | None = None,
+    parse_page: int | None = None,
+) -> list[dict[str, Any]]:
+    """The evidence of one outcome, current or not: what a review instance was drawn from.
+
+    `parse_page` asks for the parse findings on that page, otherwise the record's pointers
+    (`under` as in `_subject_evidence`). The two queries restate the branches of the
+    `evidence_review` view (commissure/workspace.py), which reads current outcomes only; a
+    change to its columns belongs here too.
+    """
+    if parse_page is not None:
+        rows = conn.execute(
+            """
+            SELECT o.id AS outcome_id, o.run_id, o.stage, o.subject_kind, o.subject_key, o.outcome,
+                   'parse' AS origin, NULL AS evidence_id, NULL AS pointer,
+                   json_extract(d.value, '$.code') AS kind, 0 AS copied,
+                   o.item_version_id, i.source_id, s.uri AS source_uri, i.locator, v.bytes_hash,
+                   o.extracted_text_id, NULL AS span_start, NULL AS span_end, p.value AS page,
+                   json_extract(d.value, '$.code') = 'ocr_pages' AS via_ocr,
+                   json_extract(d.value, '$.detail.confidence."' || p.value || '"') AS confidence,
+                   NULL AS span_text, v.size_bytes, NULL AS record_id, NULL AS pruned_at,
+                   NULL AS context_before, NULL AS context_after
+            FROM outcomes o
+            JOIN json_each(o.diagnostics) d
+            JOIN json_each(json_extract(d.value, '$.detail.pages')) p
+            JOIN item_versions v ON v.id = o.item_version_id
+            JOIN items i ON i.id = v.item_id
+            JOIN sources s ON s.id = i.source_id
+            WHERE o.id = ? AND p.value = ?
+            ORDER BY kind
+            """,
+            (outcome_id, parse_page),
+        ).fetchall()
+        return _build_evidence_entries(conn, rows, root=root)
+    where = "o.id = ?"
+    params: list[Any] = [outcome_id]
+    if under is not None:
+        where += " AND (e.pointer = ? OR substr(e.pointer, 1, ?) = ?)"
+        params += [under, len(under) + 1, under + "/"]
+    rows = conn.execute(
+        f"""
+        SELECT o.id AS outcome_id, o.run_id, o.stage, o.subject_kind, o.subject_key, o.outcome,
+               'record' AS origin, e.id AS evidence_id, e.pointer, e.kind, e.copied,
+               e.item_version_id, i.source_id, s.uri AS source_uri, i.locator, v.bytes_hash,
+               e.extracted_text_id, e.span_start, e.span_end, e.page, e.via_ocr, e.confidence,
+               CASE WHEN e.span_start IS NOT NULL AND t.pruned_at IS NULL
+                    THEN substr(t.text, e.span_start + 1, e.span_end - e.span_start) END
+                   AS span_text,
+               v.size_bytes, o.record_id, t.pruned_at, {_context_sql("e")}
+        FROM outcomes o
+        JOIN evidence e ON e.record_id = o.record_id
+        JOIN item_versions v ON v.id = e.item_version_id
+        JOIN items i ON i.id = v.item_id
+        JOIN sources s ON s.id = i.source_id
+        LEFT JOIN extracted_text t ON t.id = e.extracted_text_id AND e.span_start IS NOT NULL
+        WHERE {where}
+        ORDER BY e.id
+        """,
+        params,
+    ).fetchall()
+    return _build_evidence_entries(conn, rows, root=root)
+
+
+def _outcome_item_versions(conn: sqlite3.Connection, outcome_id: int) -> list[int]:
+    """Item versions behind one specific outcome (snapshot-pinned for review)."""
+    rows = conn.execute(
+        """
+        WITH RECURSIVE reach(id) AS (
+            SELECT id FROM outcomes WHERE id = ? AND subject_kind = 'group'
+            UNION
+            SELECT oi.upstream_outcome_id FROM outcome_inputs oi
+            JOIN reach ON oi.outcome_id = reach.id
+        ),
+        versions(id) AS (
+            SELECT o.item_version_id FROM reach JOIN outcomes o ON o.id = reach.id
+            WHERE o.item_version_id IS NOT NULL
+            UNION
+            SELECT item_version_id FROM outcomes
+            WHERE id = ? AND item_version_id IS NOT NULL
+        )
+        SELECT v.id FROM versions JOIN item_versions v ON v.id = versions.id
+        JOIN items i ON i.id = v.item_id
+        ORDER BY i.locator, i.source_id, v.id
+        """,
+        (outcome_id, outcome_id),
+    )
+    return [r[0] for r in rows]
+
+
 def _supported(payload: Any, pointer: str | None) -> Any:
     """The payload object an evidence pointer sits in, without its evidence field.
 
@@ -1029,11 +1192,13 @@ def _supported(payload: Any, pointer: str | None) -> Any:
     if payload is None or pointer is None:
         return None
     tokens = [t.replace("~1", "/").replace("~0", "~") for t in pointer.split("/")[1:]]
+    if not tokens:
+        return None
     path, value = [], payload
     for token in tokens:
         path.append(value)
         value = value[int(token)] if isinstance(value, list) else value[token]
-    owner_index = len(tokens) - (2 if tokens[-1].isdigit() and len(tokens) > 1 else 1)
+    owner_index = len(tokens) - (2 if isinstance(path[-1], list) and len(tokens) > 1 else 1)
     owner = path[owner_index]
     field = tokens[owner_index]
     return {k: v for k, v in owner.items() if k != field} if isinstance(owner, dict) else owner
@@ -1154,9 +1319,13 @@ def _original_status(original: Path | None, size_bytes: int | None) -> str | Non
     """`present`, `missing`, or `changed` (size differs from the ingested bytes)."""
     if original is None:
         return None
-    if not original.is_file():
+    try:
+        st = original.stat()
+    except OSError:
         return "missing"
-    return "present" if original.stat().st_size == size_bytes else "changed"
+    if not stat.S_ISREG(st.st_mode):
+        return "missing"
+    return "present" if st.st_size == size_bytes else "changed"
 
 
 def _page_findings(parse_outcomes: list[sqlite3.Row], link: str | None) -> list[dict[str, Any]]:
@@ -1186,18 +1355,34 @@ def _page_findings(parse_outcomes: list[sqlite3.Row], link: str | None) -> list[
     ]
 
 
-def _subject_records(conn: sqlite3.Connection, keys: set[str]) -> list[dict[str, Any]]:
+def _subject_records(
+    conn: sqlite3.Connection, keys: set[str], *, fps: dict[str, str] | None = None
+) -> list[dict[str, Any]]:
+    fps = fps or {}
     ordered = sorted(keys)
     marks = ",".join("?" * len(ordered))
     rows = conn.execute(
         f"""
-        SELECT stage, subject_key, run_id, outcome, reason_code, record_id, payload,
-               fallback, latest_outcome, version_stale, code_stale, params_stale, input_stale
-        FROM current_records WHERE subject_key IN ({marks}) ORDER BY stage, subject_key
+        SELECT cr.stage, cr.subject_key, cr.run_id, cr.outcome, cr.reason_code, cr.record_id,
+               cr.payload, cr.fallback, cr.latest_outcome, cr.version_stale, cr.code_stale,
+               cr.params_stale, cr.input_stale, co.stage_fp
+        FROM current_records cr
+        JOIN current_outcomes co ON co.stage = cr.stage AND co.subject_key = cr.subject_key
+        WHERE cr.subject_key IN ({marks}) ORDER BY cr.stage, cr.subject_key
         """,
         ordered,
     ).fetchall()
-    return [{**dict(r), "payload": _json_value(r["payload"])} for r in rows]
+    out = []
+    for r in rows:
+        item = dict(r)
+        # `co` is the latest outcome, the one the view's stale flags describe; a fallback
+        # record's own outcome is older.
+        stage_fp = item.pop("stage_fp")
+        if item["stage"] in fps:
+            item["code_stale"] = int(stage_fp != fps[item["stage"]])
+        item["payload"] = _json_value(item["payload"])
+        out.append(item)
+    return out
 
 
 def _subject_outcomes(

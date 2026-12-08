@@ -122,19 +122,29 @@ def parse_ocr(path: Path, limits: Limits = DEFAULT_LIMITS) -> ParsedDoc:
         def ocr_page(number: int) -> tuple[str, float | None, str | None, list[str]]:
             with _PDFIUM:
                 page = doc[number - 1]
-                bitmap = page.render(scale=OCR_DPI / 72, grayscale=True)
-                image = bitmap.to_pil()
-                page.close()
+                bitmap = None
+                try:
+                    bitmap = page.render(scale=OCR_DPI / 72, grayscale=True)
+                    image = bitmap.to_pil()
+                finally:
+                    if bitmap is not None:
+                        bitmap.close()
+                    page.close()
             try:
-                text, confidence = ocr_image(image)
-                reason, flags = _judge(text, confidence), []
-                degrees = orientation(image) if reason else 0
-                if degrees:
-                    # PIL turns counter-clockwise; OSD's `rotate` is clockwise.
-                    turned, turned_conf = ocr_image(image.rotate(-degrees, expand=True))
-                    if (turned_conf or 0) > (confidence or 0):
-                        text, confidence = turned, turned_conf
-                        reason, flags = _judge(text, confidence), [f"ocr_rotated_{degrees}"]
+                with image:
+                    text, confidence = ocr_image(image)
+                    reason, flags = _judge(text, confidence), []
+                    degrees = orientation(image) if reason else 0
+                    if degrees:
+                        # PIL turns counter-clockwise; OSD's `rotate` is clockwise.
+                        with image.rotate(-degrees, expand=True) as rotated:
+                            turned, turned_conf = ocr_image(rotated)
+                        turned_reason = _judge(turned, turned_conf)
+                        # The upright reading failed, or this would not run: a readable
+                        # turned page wins outright, and of two unreadable ones the surer.
+                        if turned_reason is None or (turned_conf or 0) > (confidence or 0):
+                            text, confidence = turned, turned_conf
+                            reason, flags = turned_reason, [f"ocr_rotated_{degrees}"]
             except RuntimeError as exc:  # pytesseract raises RuntimeError on timeout
                 if "timeout" not in str(exc).lower():
                     raise

@@ -32,9 +32,9 @@ from typing import Any
 from typer.testing import CliRunner
 
 from commissure.cli import app
-from commissure.inspect import _stage_matches, open_readonly
+from commissure.inspect import _stage_matches
 from commissure.recipes import Recipe, load_recipe
-from commissure.workspace import DB_NAME
+from commissure.workspace import DB_NAME, connect_readonly
 
 # The solution test surface; a new name meets the bar in docs/contributing.md
 # ("Recipe surface"), and tests/test_api_surface.py pins this list.
@@ -277,7 +277,7 @@ class Pipeline:
         db_path = self.workspace / DB_NAME
         if not db_path.is_file():
             return {}
-        conn = open_readonly(db_path)
+        conn = connect_readonly(db_path)
         try:
             rows = conn.execute(
                 """

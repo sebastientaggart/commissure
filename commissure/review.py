@@ -40,7 +40,13 @@ from rich.console import Console
 from rich.markup import escape
 from rich.table import Table
 
-from commissure.inspect import _item_detail, _subject_evidence, _subject_item_versions
+from commissure.inspect import (
+    _item_detail,
+    _outcome_evidence,
+    _outcome_item_versions,
+    format_ocr_trust,
+)
+from commissure.runner import canonical as _canonical
 from commissure.staleness import (
     describe_sample_state,
     describe_staleness,
@@ -54,6 +60,7 @@ from commissure.workspace import (
     BlobStore,
     WorkspaceError,
     connect,
+    open_readonly_workspace,
     schema_mismatch,
     transaction,
     utc_now,
@@ -101,10 +108,6 @@ class Instance:
     pointer: str | None  # recipe checks
     page: int | None  # parse checks
     value_hash: str
-
-
-def _canonical(value: Any) -> str:
-    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
 
 
 def _hash(value: Any) -> str:
@@ -203,7 +206,12 @@ def match(document: Any, pattern: str) -> list[tuple[str, Any]]:
                 )
             elif isinstance(value, dict) and token in value:
                 children = [(token, value[token])]
-            elif isinstance(value, list) and token.isdigit() and int(token) < len(value):
+            elif (
+                isinstance(value, list)
+                and token.isascii()
+                and token.isdigit()
+                and int(token) < len(value)
+            ):
                 children = [(token, value[int(token)])]
             else:
                 children = []
@@ -255,7 +263,71 @@ def _resolve(recipe: Recipe | None, check_id: str) -> dict[str, Any]:
     return known[check_id]
 
 
-def population(conn: sqlite3.Connection, recipe: Recipe | None, check_id: str) -> list[Instance]:
+def _stage_evidence_meta(
+    conn: sqlite3.Connection, stage: str, subject_keys: set[str] | None = None
+) -> dict[int, dict[str, tuple[str, str | None]]]:
+    """Batch-load `outcome_id -> {pointer: (bytes_hash, text_hash)}` in one SQL query."""
+    where = "co.stage = ?"
+    params: list[Any] = [stage]
+    if subject_keys is not None:
+        if not subject_keys:
+            return {}
+        ordered = sorted(subject_keys)
+        where += f" AND co.subject_key IN ({','.join('?' * len(ordered))})"
+        params.extend(ordered)
+    out: dict[int, dict[str, tuple[str, str | None]]] = {}
+    for r in conn.execute(
+        "SELECT co.outcome_id, e.pointer, v.bytes_hash, t.text_hash"
+        " FROM current_outcomes co"
+        " JOIN evidence e ON e.record_id = co.record_id"
+        " JOIN item_versions v ON v.id = e.item_version_id"
+        " LEFT JOIN extracted_text t ON t.id = e.extracted_text_id"
+        f" WHERE {where}",
+        params,
+    ):
+        out.setdefault(r["outcome_id"], {})[r["pointer"]] = (r["bytes_hash"], r["text_hash"])
+    return out
+
+
+def _check_stage_ready(conn: sqlite3.Connection, recipe: Recipe, short: str) -> str:
+    """Verify `short` has a finished, fresh snapshot and return its qualified name."""
+    full = recipe.stage_name(short)
+    latest = conn.execute(
+        "SELECT id, status, remaining FROM runs WHERE step = ? ORDER BY id DESC LIMIT 1", (full,)
+    ).fetchone()
+    if latest is None:
+        raise ReviewError(f"stage {short} has never run; nothing to sample")
+    # Unfinished as the runner reads it when it resumes: no count, or subjects left. A run
+    # that failed its gate has `remaining = 0`, and its snapshot is what the views show.
+    if latest["status"] == "running" or latest["remaining"] is None or latest["remaining"] > 0:
+        raise ReviewError(
+            f"stage {short}'s latest run #{latest['id']} did not finish its scope;"
+            f" complete it (run --step {short}) before sampling"
+        )
+    current_fp = recipe.stage_fps[short]
+    rep = stage_staleness(
+        conn,
+        full,
+        current_fp=current_fp,
+        current_manifest=recipe.stage_manifests.get(short),
+        records_only=True,
+    )
+    if rep["stale"]:
+        causes = describe_staleness(rep)
+        raise ReviewError(
+            f"{rep['stale']} of {rep['n']} current records of {short} are stale: {causes};"
+            f" rerun --step {short} before sampling"
+        )
+    return full
+
+
+def population(
+    conn: sqlite3.Connection,
+    recipe: Recipe | None,
+    check_id: str,
+    *,
+    subject_keys: set[str] | None = None,
+) -> list[Instance]:
     """The check's instances, ordered by subject and pointer or page.
 
     Recipe checks read the stage's current records and refuse an unfinished snapshot or
@@ -263,10 +335,18 @@ def population(conn: sqlite3.Connection, recipe: Recipe | None, check_id: str) -
     """
     check = _resolve(recipe, check_id)
     if check["kind"] is not None:
+        where = "origin = 'parse' AND kind = ?"
+        params: list[Any] = [check["kind"]]
+        if subject_keys is not None:
+            if not subject_keys:
+                return []
+            ordered = sorted(subject_keys)
+            where += f" AND subject_key IN ({','.join('?' * len(ordered))})"
+            params.extend(ordered)
         rows = conn.execute(
-            "SELECT outcome_id, run_id, stage, subject_key, page, bytes_hash FROM evidence_review"
-            " WHERE origin = 'parse' AND kind = ? ORDER BY subject_key, stage, page",
-            (check["kind"],),
+            f"SELECT outcome_id, run_id, stage, subject_key, page, bytes_hash FROM evidence_review"
+            f" WHERE {where} ORDER BY subject_key, stage, page",
+            params,
         ).fetchall()
         return [
             Instance(
@@ -281,51 +361,24 @@ def population(conn: sqlite3.Connection, recipe: Recipe | None, check_id: str) -
             for r in rows
         ]
     assert recipe is not None
-    short = check["stage"]
-    full = recipe.stage_name(short)
-    latest = conn.execute(
-        "SELECT id, status, remaining FROM runs WHERE step = ? ORDER BY id DESC LIMIT 1", (full,)
-    ).fetchone()
-    if latest is None:
-        raise ReviewError(f"stage {short} has never run; nothing to sample")
-    if latest["status"] == "running" or (latest["remaining"] or 0) > 0:
-        raise ReviewError(
-            f"stage {short}'s latest run #{latest['id']} did not finish its scope;"
-            f" complete it (run --step {short}) before sampling"
-        )
+    full = _check_stage_ready(conn, recipe, check["stage"])
+    where, params = "co.stage = ?", [full]
+    if subject_keys is not None:
+        if not subject_keys:
+            return []
+        ordered = sorted(subject_keys)
+        where += f" AND co.subject_key IN ({','.join('?' * len(ordered))})"
+        params.extend(ordered)
     rows = conn.execute(
-        "SELECT co.outcome_id, co.run_id, co.subject_key, co.stage_fp, co.version_stale,"
-        " co.params_stale, co.input_stale, r.payload"
-        " FROM current_outcomes co JOIN records r ON r.id = co.record_id"
-        " WHERE co.stage = ? ORDER BY co.subject_key",
-        (full,),
+        f"SELECT co.outcome_id, co.run_id, co.subject_key, r.payload"
+        f" FROM current_outcomes co JOIN records r ON r.id = co.record_id"
+        f" WHERE {where} ORDER BY co.subject_key",
+        params,
     ).fetchall()
-    current_fp = recipe.stage_fps[short]
-    stale = [
-        r
-        for r in rows
-        if r["stage_fp"] != current_fp
-        or r["version_stale"]
-        or r["params_stale"]
-        or r["input_stale"]
-    ]
-    if stale:
-        causes = describe_staleness(
-            stage_staleness(
-                conn,
-                full,
-                current_fp=current_fp,
-                current_manifest=recipe.stage_manifests.get(short),
-                records_only=True,
-            )
-        )
-        raise ReviewError(
-            f"{len(stale)} of {len(rows)} current records of {short} are stale: {causes};"
-            f" rerun --step {short} before sampling"
-        )
+    meta_by_outcome = _stage_evidence_meta(conn, full, subject_keys)
     out = []
     for r in rows:
-        meta = _evidence_meta(conn, r["outcome_id"])
+        meta = meta_by_outcome.get(r["outcome_id"], {})
         for pointer, value in match(json.loads(r["payload"]), check["pattern"]):
             out.append(
                 Instance(
@@ -344,8 +397,10 @@ def population(conn: sqlite3.Connection, recipe: Recipe | None, check_id: str) -
 # --- writes (append-only; no workspace lock) -----------------------------------------
 
 
-def open_for_review(root: Path) -> sqlite3.Connection:
-    """A connection for review reads and writes; never creates or migrates a workspace."""
+def open_for_review(root: Path, *, read_only: bool = False) -> sqlite3.Connection:
+    """A connection for review reads or writes; never creates or migrates a workspace."""
+    if read_only:
+        return open_readonly_workspace(root, "review")
     db_path = root / DB_NAME
     if not db_path.is_file():
         raise WorkspaceError(f"{root} has no {DB_NAME}")
@@ -447,7 +502,7 @@ def spot(
     """Record an ad hoc instance; its verdicts are reported but never counted in a rate."""
     if (pointer is None) == (page is None):
         raise ReviewError("a spot check names exactly one of --pointer (recipe) or --page (parse)")
-    pool = population(conn, recipe, check_id)
+    pool = population(conn, recipe, check_id, subject_keys=subject_keys)
     hits = [
         i
         for i in pool
@@ -530,29 +585,24 @@ def describe(
     question = row["sample_question"] or (
         declared["question"] if declared else "(question unavailable: pass --recipe)"
     )
-    keys = {row["subject_key"]}
     blobs = BlobStore(root / BLOBS_DIR)
-    items = [_item_detail(conn, blobs, v, texts=False) for v in _subject_item_versions(conn, keys)]
+    items = [
+        _item_detail(conn, blobs, v, texts=False)
+        for v in _outcome_item_versions(conn, row["outcome_id"])
+    ]
     if row["pointer"] is not None:
         value = value_at(json.loads(row["payload"]), row["pointer"])
-        evidence = [
-            e
-            for e in _subject_evidence(conn, keys, root=root, under=row["pointer"])
-            if e["stage"] == row["stage"]
-        ]
+        evidence = _outcome_evidence(conn, row["outcome_id"], root=root, under=row["pointer"])
     else:
         value = {"page": row["page"]}
-        evidence = [
-            e
-            for e in _subject_evidence(conn, keys, root=root)
-            if e["origin"] == "parse" and e["page"] == row["page"] and e["stage"] == row["stage"]
-        ]
+        evidence = _outcome_evidence(conn, row["outcome_id"], root=root, parse_page=row["page"])
     earlier = [
         {k: r[k] for k in ("answer", "note", "reviewer", "created_at", "sample_id", "instance_id")}
         for r in _earlier_answers(conn, row)
     ]
-    verdict = conn.execute(f"SELECT * FROM ({_LATEST}) WHERE instance_id = ?", (instance_id,))
-    current = verdict.fetchone()
+    current = conn.execute(
+        "SELECT * FROM verdicts WHERE instance_id = ? ORDER BY id DESC LIMIT 1", (instance_id,)
+    ).fetchone()
     return {
         "instance_id": instance_id,
         "sample_id": row["sample_id"],
@@ -842,7 +892,7 @@ def render_instance(console: Console, d: dict[str, Any]) -> None:
         )
     for e in d["evidence"]:
         page = f" p. {e['page']}" if e["page"] else ""
-        trust = f"  [ocr, confidence {e['confidence']:.1f}]" if e["via_ocr"] else ""
+        trust = format_ocr_trust(e["via_ocr"], e["confidence"])
         _line(console, f"  evidence  {escape(e['locator'])}{page}{escape(trust)}")
         if e["span_text"] is not None:
             before = " ".join((e["context_before"] or "").split())
@@ -905,9 +955,40 @@ def render_report(console: Console, rep: dict[str, Any]) -> None:
 def iter_checks_with_population(
     conn: sqlite3.Connection, recipe: Recipe | None
 ) -> Iterator[dict[str, Any]]:
-    for cid, check in checks(recipe).items():
-        try:
-            size = len(population(conn, recipe, cid))
+    # Cache per-stage readiness and decoded payloads so N checks on one stage scan once
+    # and skip evidence-metadata queries and SHA-256 hashing when only counting instances.
+    stage_cache: dict[str, tuple[list[Any] | None, str | None]] = {}
+    parse_counts: dict[str, int] | None = None
+    for check in checks(recipe).values():
+        if check["kind"] is not None:
+            if parse_counts is None:
+                parse_counts = dict(
+                    conn.execute(
+                        "SELECT kind, count(*) FROM evidence_review"
+                        " WHERE origin = 'parse' GROUP BY kind"
+                    ).fetchall()
+                )
+            yield {**check, "population": parse_counts.get(check["kind"], 0), "unavailable": None}
+            continue
+        assert recipe is not None
+        short = check["stage"]
+        if short not in stage_cache:
+            try:
+                full = _check_stage_ready(conn, recipe, short)
+                docs = [
+                    json.loads(r[0])
+                    for r in conn.execute(
+                        "SELECT r.payload FROM current_outcomes co"
+                        " JOIN records r ON r.id = co.record_id WHERE co.stage = ?",
+                        (full,),
+                    )
+                ]
+                stage_cache[short] = (docs, None)
+            except ReviewError as exc:
+                stage_cache[short] = (None, str(exc))
+        docs, err = stage_cache[short]
+        if err is not None or docs is None:
+            yield {**check, "population": None, "unavailable": err}
+        else:
+            size = sum(len(match(doc, check["pattern"])) for doc in docs)
             yield {**check, "population": size, "unavailable": None}
-        except ReviewError as exc:
-            yield {**check, "population": None, "unavailable": str(exc)}

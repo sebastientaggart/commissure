@@ -1081,6 +1081,39 @@ def connect(db_path: Path) -> sqlite3.Connection:
     return conn
 
 
+def connect_readonly(db_path: Path) -> sqlite3.Connection:
+    """Open `db_path` for queries only. The connection cannot create or migrate it."""
+    uri = f"{db_path.resolve().as_uri()}?mode=ro"
+    try:
+        conn = sqlite3.connect(uri, uri=True, isolation_level=None)
+    except sqlite3.Error as exc:
+        raise WorkspaceError(f"cannot read {db_path}: {exc}") from exc
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA query_only = ON")
+    conn.execute("PRAGMA busy_timeout = 5000")
+    return conn
+
+
+def open_readonly_workspace(root: Path, reader: str) -> sqlite3.Connection:
+    """Open `root/state.db` read-only and refuse any schema version other than current."""
+    root = root.resolve()
+    if not root.is_dir():
+        raise WorkspaceError(f"workspace path {root} is not a directory")
+    db_path = root / DB_NAME
+    if not db_path.is_file():
+        raise WorkspaceError(f"{root} has no {DB_NAME}")
+    conn = connect_readonly(db_path)
+    try:
+        version = conn.execute("PRAGMA user_version").fetchone()[0]
+    except sqlite3.Error as exc:
+        conn.close()
+        raise WorkspaceError(f"{root}: {exc}") from exc
+    if version != len(MIGRATIONS):
+        conn.close()
+        raise WorkspaceError(schema_mismatch(root, version, reader))
+    return conn
+
+
 @contextmanager
 def transaction(conn: sqlite3.Connection) -> Iterator[sqlite3.Connection]:
     with _CONN_LOCK:

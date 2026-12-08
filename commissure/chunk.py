@@ -223,7 +223,7 @@ def _split_by_chars(text: str, start: int, end: int, budget_tokens: int) -> list
     # ASCII chars is at most `budget_tokens` tokens; step conservatively.
     while cur < end:
         lo = cur + 1
-        hi = end
+        hi = min(end, cur + budget_tokens * 4)
         best = lo
         while lo <= hi:
             mid = (lo + hi) // 2
@@ -536,20 +536,28 @@ def pack_batches(units: Sequence[str], sep: str, budget_tokens: int) -> list[str
     """Greedily join `units` using `sep` into batches `<= budget_tokens`."""
     if budget_tokens <= 0:
         raise ValueError(f"budget_tokens must be positive, got {budget_tokens}")
+    # `estimate_tokens(s)` is `ceil(utf8_bytes / 4)`, so byte lengths add directly without
+    # re-joining and re-encoding the growing batch on every unit.
+    budget_bytes = budget_tokens * 4
+    sep_bytes = len(sep.encode("utf-8"))
     packed: list[str] = []
     cur: list[str] = []
+    cur_bytes = 0
     for unit in units:
         if not unit:
             continue
+        unit_bytes = len(unit.encode("utf-8"))
         if not cur:
             cur.append(unit)
+            cur_bytes = unit_bytes
             continue
-        candidate = sep.join([*cur, unit])
-        if estimate_tokens(candidate) <= budget_tokens:
+        if cur_bytes + sep_bytes + unit_bytes <= budget_bytes:
             cur.append(unit)
+            cur_bytes += sep_bytes + unit_bytes
         else:
             packed.append(sep.join(cur))
             cur = [unit]
+            cur_bytes = unit_bytes
     if cur:
         packed.append(sep.join(cur))
     return packed
@@ -630,8 +638,8 @@ def prepare_source(source_text: str) -> PreparedSource:
                 ends.append(i)
             continue
         folded = _FOLD_MAP.get(ch, ch)
-        for fc in folded:
-            chars.append(fc.lower())
+        for lc in folded.lower():
+            chars.append(lc)
             starts.append(i)
             ends.append(i + 1)
         i += 1

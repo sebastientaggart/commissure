@@ -526,6 +526,68 @@ def test_subject_detail_shows_records_and_the_items_a_group_rests_on(cli, ws_roo
     assert (total["payload"]["count"], total["payload"]["total"]) == (2, 13)
 
 
+def test_a_run_selector_that_matches_no_run_shows_nothing(cli, ws_root, tmp_path):
+    """`--run failed` when no run failed scopes the report to no run, not to every run."""
+    src = tmp_path / "src"
+    src.mkdir()
+    (src / "bad.json").write_text('{"name": "bad", "amount": -5}', encoding="utf-8")
+    (src / "good.json").write_text('{"name": "good", "amount": 10}', encoding="utf-8")
+    assert cli.ingest(ws_root, src)[0] == 0
+    assert cli("run", "--step", "parse", "--workspace", str(ws_root)).exit_code == 0
+    res = cli("run", "--step", "extract", "--workspace", str(ws_root), "--recipe", str(DEMO))
+    assert res.exit_code == 0, res.output
+
+    everything = _subject(cli, ws_root, "bad.json")
+    assert everything["issues"] and everything["subject_outcomes"]  # control: something to scope
+    res = cli(
+        "inspect", "--workspace", str(ws_root), "--subject", "bad.json", "--run", "failed", "--json"
+    )
+    assert res.exit_code == 0, res.output
+    scoped = json.loads(res.stdout)["workspaces"][0]
+    assert (scoped["runs"], scoped["issues"], scoped["subject_outcomes"]) == ([], [], [])
+
+
+def test_subject_record_code_staleness_is_its_latest_outcomes_against_the_recipe(
+    cli, ws_root, tmp_path
+):
+    """A fallback record is shown because the rerun quarantined its subject. That rerun ran
+    the code on disk, so the record is not code-stale until the code changes again."""
+    src = tmp_path / "src"
+    src.mkdir()
+    (src / "a.json").write_text('{"name": "a", "amount": 10}', encoding="utf-8")
+    (src / "b.json").write_text('{"name": "b", "amount": 20}', encoding="utf-8")
+    recipe = tmp_path / "demo"
+    shutil.copytree(DEMO, recipe, ignore=shutil.ignore_patterns("__pycache__"))
+
+    def run_all():
+        assert cli.ingest(ws_root, src)[0] == 0
+        assert cli("run", "--step", "parse", "--workspace", str(ws_root)).exit_code == 0
+        res = cli("run", "--step", "extract", "--workspace", str(ws_root), "--recipe", str(recipe))
+        assert res.exit_code == 0, res.output
+
+    def record():
+        res = cli(
+            "inspect", "--workspace", str(ws_root), "--recipe", str(recipe),
+            "--subject", "a.json", "--json",
+        )  # fmt: skip
+        assert res.exit_code == 0, res.output
+        [rec] = json.loads(res.stdout)["workspaces"][0]["subject_detail"]["records"]
+        return rec
+
+    def edit_code():
+        (recipe / "extract.py").write_text((recipe / "extract.py").read_text() + "\n# changed\n")
+
+    run_all()
+    edit_code()
+    (src / "a.json").write_text('{"name": "a", "amount": -1}', encoding="utf-8")
+    run_all()
+    rec = record()
+    assert (rec["fallback"], rec["latest_outcome"], rec["code_stale"]) == (1, "quarantined", 0)
+
+    edit_code()
+    assert record()["code_stale"] == 1
+
+
 def test_subject_resolution_refuses_ambiguous_and_unknown_subjects(cli, ws_root, tmp_path):
     """A spot check on the wrong file is worse than none: guess nothing, list the matches."""
     one, two = tmp_path / "one", tmp_path / "two"

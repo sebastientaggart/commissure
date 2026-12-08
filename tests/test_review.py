@@ -191,6 +191,55 @@ def test_sampling_refuses_an_unfinished_snapshot_and_stale_records(cli, ws_root,
     assert stale.exit_code == 2 and "6 of 6 current records of extract are stale" in stale.output
 
 
+def test_sampling_accepts_a_finished_snapshot_whose_gate_failed(cli, ws_root, tmp_path):
+    """A failed gate fails the run, not its scope: every subject has an outcome, and a rerun
+    fails the same gate, so refusing would leave the stage with no way to be reviewed."""
+    src = tmp_path / "src"
+    src.mkdir()
+    for name, amount in (("alpha", 10), ("bravo", 20), ("charlie", -5)):
+        (src / f"{name}.json").write_text(json.dumps({"name": name, "amount": amount}))
+    assert cli.ingest(ws_root, src)[0] == 0
+    assert cli("run", "--step", "parse", "--workspace", str(ws_root)).exit_code == 0
+    recipe = tmp_path / "demo"
+    shutil.copytree(DEMO, recipe, ignore=shutil.ignore_patterns("__pycache__"))
+    recipe_py = recipe / "recipe.py"
+    first_check = '        checks=(\n            Check("/amount"'
+    assert recipe_py.read_text().count(first_check) == 1
+    recipe_py.write_text(
+        recipe_py.read_text().replace(
+            first_check, "        gate=require_no_quarantine,\n" + first_check
+        )
+    )
+    res = cli(
+        "run", "--step", "extract", "--workspace", str(ws_root), "--recipe", str(recipe), "--json"
+    )
+    run = json.loads(res.stdout)
+    assert res.exit_code == 1 and "GateFailed" in run["error"]
+    assert (run["status"], run["remaining"]) == ("failed", 0)
+
+    sampled = ok(
+        review(cli, ws_root, "sample", "--check", "extract:/amount", "--n", "5", recipe=recipe)
+    )
+    assert sampled["population"] == 2
+
+
+def test_the_recipe_default_applies_only_with_the_workspace_default(cli, tmp_path, monkeypatch):
+    """In a solution folder `./recipe` goes with `./workspace`. A workspace named some other
+    way may belong to another solution, so its recipe is named too."""
+    monkeypatch.delenv("COMMISSURE_WORKSPACE", raising=False)
+    sol = tmp_path / "sol"
+    shutil.copytree(DEMO, sol / "recipe", ignore=shutil.ignore_patterns("__pycache__"))
+    open_workspace(sol / "workspace").close()
+    monkeypatch.chdir(sol)
+
+    def check_ids(*args):
+        return {c["id"] for c in ok(cli("review", "checks", *args, "--json"))["checks"]}
+
+    assert "extract:/amount" in check_ids()
+    assert "extract:/amount" not in check_ids("--workspace", "workspace")
+    assert "extract:/amount" in check_ids("--workspace", "workspace", "--recipe", "recipe")
+
+
 def test_verdicts_are_append_only_and_the_latest_counts(cli, ws_root, extracted):
     sample = ok(
         review(cli, ws_root, "sample", "--check", "extract:/amount", "--n", "2", "--seed", "1")
@@ -223,6 +272,11 @@ def test_spot_checks_are_reported_but_never_rated(cli, ws_root, extracted):
         )
     )["instance"]  # fmt: skip
     assert spot["sample_id"] is None and spot["value"] == 10
+    unknown = review(
+        cli, ws_root, "spot", "--check", "extract:/amount", "--subject", "nope.json",
+        "--pointer", "/amount",
+    )  # fmt: skip
+    assert unknown.exit_code == 2 and "matches no item" in unknown.output
     ok(review(cli, ws_root, "record", str(spot["instance_id"]), "wrong"))
     rep = ok(review(cli, ws_root, "report"))
     [s] = rep["samples"]
@@ -631,3 +685,6 @@ def test_evidence_verdicts_do_not_carry_to_a_different_quote(cli, ws_root, extra
     second = ok(review(cli, ws_root, "sample", "--check", "cite:/evidence/*", "--n", "6"))
     carried = ok(review(cli, ws_root, "carry", str(second["sample_id"])))
     assert carried == {"sample_id": second["sample_id"], "carried": 0, "conflicting": 0}
+    # Historical instances keep their own snapshot's evidence even after a rerun changes it.
+    hist = ok(review(cli, ws_root, "next", "--instance", "1"))["instance"]
+    assert hist["evidence"] and all(e["span_text"] == "a" for e in hist["evidence"])

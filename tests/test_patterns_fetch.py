@@ -6,6 +6,7 @@ Each rule runs on its input and on a sibling it must leave alone.
 from __future__ import annotations
 
 import json
+import urllib.request
 from pathlib import Path
 
 import pytest
@@ -31,6 +32,7 @@ from commissure.patterns.fetch import (
     run,
     save_document,
     save_pdf,
+    urllib_opener,
 )
 
 PDF = b"%PDF-1.7\n%fake\n"
@@ -140,6 +142,8 @@ def test_page_links_are_the_pages_own_and_repeated_names_stay_apart():
     assert offsite == ["https://other.example.gov/sites/default/files/c.pdf"]
     names = distinct_names(["brief.pdf", "brief.pdf"], own)
     assert names[0] == "brief.pdf" and names[1].startswith("brief--") and names[1] != names[0]
+    # The extension is dropped whatever its case, never kept inside the name.
+    assert distinct_names(["Brief.PDF", "Brief.PDF"], own)[1].startswith("Brief--")
     with pytest.raises(TypeError, match="path_prefix"):  # no default: a fetcher must state it
         pdf_links(page, f"{SITE}/reports/r1")  # type: ignore[call-arg]
 
@@ -296,6 +300,28 @@ def test_saved_files_match_by_name_or_by_page_and_problems_are_reported(tmp_path
     assert [p["file"] for p in docs["/notices/n-1"]["pdfs"]] == ["n-1.pdf", "n-1-attachment-a.pdf"]
     assert docs["/notices/n-2"]["pages"][0]["file"] == "Notice 2 _ Example Agency.html"
     assert docs["/notices/n-1"]["status"] == "saved_manually" and (folder / "notes.txt").exists()
+
+
+def test_a_saved_file_goes_to_its_own_document_then_to_the_longest_slug(tmp_path):
+    folder = tmp_path / "saved"
+    folder.mkdir()
+    for name in ("report.pdf", "report-notes.pdf", "report-2024.pdf", "report-2024-annex.pdf"):
+        (folder / name).write_bytes(PDF + name.encode())
+    m = Manifest.load(tmp_path, "docs")
+    listed = {"/docs/report": {}, "/docs/report-2024": {}}
+    problems = import_saved(m, folder, listed, slug_of=lambda k: k.rsplit("/", 1)[-1],
+                            identify_page=lambda text: None, retrieved_by="hand")  # fmt: skip
+    assert not any(problems.values())
+    files = {k: [p["file"] for p in d["pdfs"]] for k, d in m.docs.items()}
+    assert files == {
+        "/docs/report": ["report.pdf", "report-notes.pdf"],
+        "/docs/report-2024": ["report-2024.pdf", "report-2024-annex.pdf"],
+    }
+
+
+def test_the_default_opener_takes_http_and_https_only():
+    with pytest.raises(ValueError, match="unsupported URL scheme 'file'"):
+        urllib_opener(urllib.request.Request("file:///etc/hosts"), 1.0)
 
 
 def test_run_skips_opt_in_sources_for_all_and_exits_3_when_blocked(tmp_path, capsys):

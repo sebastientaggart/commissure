@@ -36,7 +36,7 @@ Use these exact nouns, and don't invent synonyms:
 - Core, never the recipe, resolves the page, OCR origin, and OCR confidence, and writes them into the payload's `Evidence` so downstream stages and deliverables can show them.
 - A stage may carry an `Evidence` copied unchanged from an upstream record it consumed. Any other evidence that doesn't check out against its own subject is rejected.
 - When the recipe cleaned or decoded the text it quotes (HTML in a JSON field), the evidence points at the item without a span and says so in its `kind`. It never points at a near match.
-- Recipes embed core's `Evidence` type in their payloads and never define their own.
+- Recipes embed core's `Evidence` type in their payloads and never define their own. It sits in a field, list, tuple, or mapping, never in a set, which has no position to point at.
 - Core findings are evidence too: parse issues that name pages are exposed as page evidence, read from their recorded diagnostics.
 - Evidence proves location. Whether it supports a paraphrase or a model's judgment is the reviewer's call.
 - Evidence belongs to its run's snapshot and is never modified. Each piece resolves to something a person can open: the original's source path, the stored blob, the page.

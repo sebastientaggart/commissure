@@ -176,3 +176,36 @@ def test_source_line_breaks_are_spaces_in_containers_and_in_paragraphs(tmp_path)
         ("paragraph", "Text directly in a container"),
         ("paragraph", "A paragraph over two lines"),
     ]
+
+
+def test_markup_nested_thousands_deep_is_read_like_any_other(tmp_path):
+    """Elements that are never closed nest without end; reading must not depend on depth."""
+    depth = 3000  # well past the interpreter's recursion limit
+    body = (
+        "<main>"
+        + "".join(f"<font><p>Paragraph {i}.</p>" for i in range(depth))
+        + "<h2>" + "<b>" * depth + "Deep heading" + "</b>" * depth + "</h2>"
+        + "<div>" * depth + "Deep block." + "</div>" * depth
+        + "</main>"
+    )  # fmt: skip
+    doc = parse_html(page(tmp_path, body))
+    assert blocks(doc) == [
+        *(("paragraph", f"Paragraph {i}.") for i in range(depth)),
+        ("heading", "Deep heading"),
+        ("paragraph", "Deep block."),
+    ]
+    assert doc.blocks[-1].heading_path == ["Deep heading"]
+
+
+def test_html_colspan_limit_and_non_ascii_digit(tmp_path):
+    from commissure.limits import LimitExceeded, Limits
+
+    huge = tmp_path / "huge.html"
+    huge.write_text("<main><table><tr><td colspan='100000000'>x</td></tr></table></main>")
+    with pytest.raises(LimitExceeded) as exc:
+        parse_html(huge, Limits(max_table_cells=50))
+    assert exc.value.code == "too_many_cells"
+
+    sup = tmp_path / "sup.html"
+    sup.write_text("<main><table><tr><td colspan='²'>x</td></tr></table></main>")
+    assert parse_html(sup).tables[0]["rows"] == [["x"]]
