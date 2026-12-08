@@ -292,13 +292,12 @@ def test_review_carry_brings_agreeing_verdicts_forward_and_leaves_conflicts(cli,
 
 def test_prune_dry_run_migrates_an_older_workspace_and_changes_nothing_else(cli, extracted):
     """What the read-only tools tell a person to run after an upgrade adds a migration.
-    Migration 11 is undone by hand; a later migration that this undo leaves behind would
-    need undoing here too."""
+    The latest migration (12) is undone by hand; a later one would need undoing here too."""
     ws = open_workspace(extracted)
     try:
         with ws.conn:
-            ws.conn.execute("ALTER TABLE runs DROP COLUMN stage_manifest")
-            ws.conn.execute("PRAGMA user_version = 10")
+            ws.conn.execute("DROP TABLE edge_evidence")
+            ws.conn.execute("PRAGMA user_version = 11")
         outcomes = ws.conn.execute("SELECT count(*) FROM outcomes").fetchone()[0]
     finally:
         ws.close()

@@ -128,6 +128,11 @@ record describing the files. It is not an interface.
   `.chart-canvas`), and `render_page(..., scripts=("chart.umd.min.js",))`, which auto-loads
   `static/charts.js` (`Chart.defaults` and `window.CommissureCharts`: `color`, `colorFor`,
   `capLabels`, `referenceLines`).
+- For a graph of entities and edges, use `commissure.patterns.graph_view` (`graph_elements`,
+  `graph_html`) with `scripts=("cytoscape.min.js",)`, which loads `static/graph.js`; don't
+  write Cytoscape setup in the recipe. Back each edge a reader relies on with the payload
+  `Evidence` it mirrors (`EdgeSpec(backed_by=...)`) so the view shows the checked quote
+  (`docs/guide.md`, "Entities and Edges").
 - Form labels and `.field-hint` above `.form-row`; table filters in `.section-toolbar`
   (details in the `report.css` header). Concise `thead th` labels.
 - Branding only in `recipe/brand/{brand.css,header.html,footer.html,logo.svg}`. List brand
@@ -138,8 +143,10 @@ record describing the files. It is not an interface.
 Optional `INTERFACE = Interface(...)` in the recipe, mounted by `commissure serve`. It
 renders records and produces no outputs. Do not run `commissure run` for it.
 
-- Core owns the chrome; `render` returns a body fragment. Actions use `ActionContext` /
-  `ActionError`; mask secrets; include the CSRF field on forms. Empty state looks empty.
+- Core owns the chrome; `render` returns a body fragment. Vendored scripts load through
+  `Interface(scripts=(...))`, never a `<script src>` in the fragment. Actions use
+  `ActionContext` / `ActionError`; mask secrets; include the CSRF field on forms. Empty
+  state looks empty.
 - A read-only form (a search box) is a GET form to `/`; `render` reads its fields from
   `view.query` and answers with `view.search()`, `view.entities()`, `view.edges()`. Writes
   stay POST actions. `view.query` is empty on any render after an action.

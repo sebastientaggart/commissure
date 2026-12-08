@@ -19,6 +19,7 @@
  * - Charts (HTML & Chart.js): `.chart-canvas`, `.chart-canvas-tall`, `.chart-segbar > .chart-seg`,
  *   `.chart-on-dark`, `.chart-on-light`, `.chart-legend > li > .chart-swatch`,
  *   `.chart-bars` (`.chart-bar-label`, `.chart-bar-track > .chart-bar`, `.chart-bar-value`)
+ * - Graph view: `.graph-view` from `commissure.patterns.graph_view.graph_html`, drawn by `graph.js`
  */
 
 /* Source Sans 3, latin subset, OFL-1.1. Other characters fall through to the system stack. */
@@ -1708,6 +1709,177 @@ input.user-invalid-fallback + .field-error {
   .app-header a.header-icon-btn,
   .app-header details.header-disclosure > summary.header-pill-btn {
     border-color: ButtonText !important;
+  }
+}
+
+/* Graph view (`static/graph.js`, `commissure.patterns.graph_view`) */
+.graph-view {
+  margin: 0.25rem 0 1rem;
+}
+
+.graph-toolbar,
+.graph-filter-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem 0.75rem;
+}
+
+.graph-toolbar {
+  margin-bottom: 0.5rem;
+}
+
+.graph-toolbar search {
+  width: min(18rem, 100%);
+  margin: 0;
+}
+
+.graph-toolbar input[type="search"] {
+  margin: 0;
+  padding: 0.28rem 0.6rem;
+  font-size: 1rem;
+}
+
+.graph-filters {
+  display: grid;
+  gap: 0.3rem;
+  margin-bottom: 0.4rem;
+  font-size: 0.85rem;
+}
+
+.graph-filter {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  margin: 0;
+  cursor: pointer;
+}
+
+.graph-filter input {
+  margin: 0;
+}
+
+.graph-swatch-hollow {
+  border: 1.5px dashed var(--brand-ink-soft);
+}
+
+.graph-note {
+  min-height: 1.3em;
+  margin: 0 0 0.4rem;
+  font-size: 0.85rem;
+}
+
+.graph-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(15rem, 22rem);
+  border: 1px solid var(--brand-line);
+  border-radius: 0.25rem;
+  background: var(--brand-sheet);
+}
+
+.graph-canvas {
+  height: clamp(26rem, 68vh, 46rem);
+  min-width: 0;
+}
+
+.graph-panel {
+  max-height: clamp(26rem, 68vh, 46rem);
+  overflow-y: auto;
+  padding: 0.75rem 0.9rem;
+  border-left: 1px solid var(--brand-line);
+  font-size: 0.9rem;
+  overflow-wrap: anywhere;
+}
+
+.graph-panel h3 {
+  margin: 0 0 0.35rem;
+  font-size: 1.1rem;
+}
+
+.graph-panel h4 {
+  margin: 0.8rem 0 0.25rem;
+  font-size: 0.9rem;
+}
+
+.graph-panel p {
+  margin: 0 0 0.5rem;
+}
+
+.graph-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.3rem;
+}
+
+.graph-attrs {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 0.15rem 0.6rem;
+  margin: 0 0 0.5rem;
+}
+
+.graph-attrs dt {
+  color: var(--brand-ink-soft);
+}
+
+.graph-attrs dd {
+  margin: 0;
+}
+
+.graph-links,
+.graph-evidence {
+  margin: 0 0 0.4rem;
+  padding-left: 1.1rem;
+}
+
+.graph-cites {
+  margin: 0 0 0.4rem;
+  padding: 0;
+  list-style: none;
+}
+
+.graph-cites > li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.2rem 0.5rem;
+  margin: 0 0 0.5rem;
+  padding-left: 0.6rem;
+  border-left: 3px solid var(--brand-primary);
+}
+
+.graph-cites q {
+  flex-basis: 100%;
+}
+
+.graph-where {
+  font-size: 0.85rem;
+}
+
+.graph-panel button.graph-jump {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--brand-primary);
+  font-size: inherit;
+  font-weight: 400;
+  text-align: left;
+}
+
+.graph-panel button.graph-jump:hover {
+  background: none;
+  color: var(--brand-primary-hover);
+  text-decoration: underline;
+}
+
+@media (max-width: 760px) {
+  .graph-body {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .graph-panel {
+    border-left: 0;
+    border-top: 1px solid var(--brand-line);
   }
 }
 

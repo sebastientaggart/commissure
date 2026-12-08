@@ -39,6 +39,7 @@ from typing import Any
 
 from pydantic import BaseModel, ValidationError
 
+from commissure.deliver.html import expand_scripts
 from commissure.evidence import index as index_evidence
 from commissure.evidence import resolve as resolve_evidence
 from commissure.graph import index as index_graph
@@ -141,6 +142,9 @@ class Interface:
     actions: Mapping[str, Callable[..., str]] = field(default_factory=dict)
     brand_dir: str | bool | None = None
     footer: str | None = None
+    # Vendored scripts the page loads (`render_page`'s `scripts`): "cytoscape.min.js" adds
+    # graph.js, "chart.umd.min.js" adds charts.js.
+    scripts: tuple[str, ...] = ()
 
 
 @dataclass
@@ -430,6 +434,12 @@ def _check_interface(interface: Any, folder: Path) -> Interface | None:
             raise RecipeError(f"INTERFACE action name {name!r} must be a non-empty segment")
         if not callable(fn):
             raise RecipeError(f"INTERFACE action {name!r} must be callable")
+    if not isinstance(interface.scripts, tuple):
+        raise RecipeError("INTERFACE.scripts must be a tuple of vendored script names")
+    try:
+        expand_scripts(interface.scripts)
+    except (ValueError, FileNotFoundError) as exc:
+        raise RecipeError(f"INTERFACE.scripts: {exc}") from None
     if interface.brand_dir is not None and interface.brand_dir is not False:
         if not isinstance(interface.brand_dir, str):
             raise RecipeError("INTERFACE.brand_dir must be a relative path string, False, or None")
@@ -888,7 +898,7 @@ def recipe_plan(
     ) -> None:
         # Graph rows key on the outcome, which does not exist yet inside `store`; a
         # GraphError here rolls the subject back and fails the run, like EvidenceError.
-        index_graph(conn, run_id, outcome_id, s.input, env.entities, env.edges)
+        index_graph(conn, run_id, outcome_id, s.input, env.entities, env.edges, env.payload)
 
     return Plan(
         step=full,

@@ -10,6 +10,7 @@ entity -> entity and item -> item edges; `linked` (run stage) builds its rows wi
 """
 
 import json
+import sqlite3
 import textwrap
 
 import pytest
@@ -390,11 +391,11 @@ def test_inspect_reports_the_current_graph(cli, ws_root, recipe, ingested):
     assert report["counts"]["current_edges"] == 4
     assert report["graph"] == [
         {"stage": "graphrecipe.tag", "table": "entity", "kind": "topic", "n": 2,
-         "unresolved": None, "stale": 0},
+         "unresolved": None, "backed": None, "stale": 0},
         {"stage": "graphrecipe.tag", "table": "edge", "kind": "about", "n": 2,
-         "unresolved": 0, "stale": 0},
+         "unresolved": 0, "backed": 0, "stale": 0},
         {"stage": "graphrecipe.tag", "table": "edge", "kind": "cites", "n": 2,
-         "unresolved": 2, "stale": 0},
+         "unresolved": 2, "backed": 0, "stale": 0},
     ]  # fmt: skip
     human = cli("inspect", "--workspace", str(ws_root))
     assert "Current graph (3)" in human.stdout
@@ -575,3 +576,115 @@ def test_an_unfinished_group_run_does_not_replace_the_current_graph(cli, ws_root
     res = run(cli, ws_root, recipe, "bucket", "suffix=v2")
     assert json.loads(res.stdout)["resumed_run_id"] is not None
     assert buckets() == ["a-v2", "b-v2"]
+
+
+# --- backed_by: edges linked to the payload's checked evidence ------------------------
+
+BACKED = textwrap.dedent(
+    """
+    from pydantic import BaseModel, ConfigDict
+
+    from commissure.api import EdgeSpec, EntitySpec, Evidence, Group, Item, RecordEnvelope, Stage
+
+
+    class Quote(BaseModel):
+        model_config = ConfigDict(extra="forbid")
+        evidence: Evidence
+
+
+    class Quotes(BaseModel):
+        model_config = ConfigDict(extra="forbid")
+        quotes: list[Evidence]
+
+
+    def quote(ctx, item: Item):
+        start = item.text.index("of")
+        ev = Evidence.span(item, start, start + 2, kind="word")
+        backing = ev
+        if ctx.params["mode"] == "elsewhere":  # a checkable span, but not the payload's
+            backing = Evidence.span(item, 0, 4, kind="word")
+        return RecordEnvelope.valid(
+            Quote(evidence=ev),
+            entities=[EntitySpec(kind="word", key="of")],
+            edges=[EdgeSpec(kind="uses", source_item_key=item.key,
+                            target_entity_key=("word", "of"), backed_by=(backing, ev))],
+        )
+
+
+    def gather(ctx, group: Group):
+        # Evidence copied unchanged from upstream records backs a run stage's edges.
+        items = sorted(group.items, key=lambda i: i.locator)
+        quotes = [i.upstream["quote"].evidence for i in items]
+        owned = tuple(i.item_version_id for i in group.items)
+        return RecordEnvelope.valid(
+            Quotes(quotes=quotes),
+            entities=[EntitySpec(kind="corpus", key="all", item_version_ids=owned)],
+            edges=[EdgeSpec(kind="quotes", source_entity_key=("corpus", "all"),
+                            target_item_key=i.key, item_version_ids=(i.item_version_id,),
+                            backed_by=(i.upstream["quote"].evidence,))
+                   for i in group.items],
+        )
+
+
+    STAGES = [
+        Stage("quote", quote, schema=Quote, text="default", params={"mode": "ok"}),
+        Stage("gather", gather, schema=Quotes, subject="run", needs=("quote",)),
+    ]
+    """
+)
+
+
+@pytest.fixture
+def backed(tmp_path, cli, ws_root):
+    src = tmp_path / "pages"
+    src.mkdir()
+    for stem in ("a", "b"):
+        (src / f"{stem}.html").write_text(f"<p>text of {stem}</p>", encoding="utf-8")
+    assert cli.ingest(ws_root, src)[0] == 0
+    assert cli("run", "--step", "parse", "--workspace", str(ws_root)).exit_code == 0
+    folder = tmp_path / "backedrecipe"
+    folder.mkdir()
+    (folder / "recipe.py").write_text(BACKED, encoding="utf-8")
+    return folder
+
+
+def test_an_edge_backed_by_payload_evidence_reads_back_checked_and_resolved(cli, ws_root, backed):
+    assert run(cli, ws_root, backed, "quote").exit_code == 0
+    assert run(cli, ws_root, backed, "gather").exit_code == 0
+    ids = item_ids(ws_root)
+    _, uses = current(ws_root)
+    by_source = {e.source_item_key: e for e in uses if e.kind == "uses"}
+    for locator, (item_id, version) in ids.items():
+        [ev] = by_source[f"item:{item_id}"].backed_by  # the duplicate is one link
+        assert (ev.text, ev.locator, ev.item_version_id, ev.via_ocr) == (
+            "of",
+            locator,
+            version,
+            False,
+        )
+    quotes = [e for e in uses if e.kind == "quotes"]
+    assert len(quotes) == 2
+    assert {e.backed_by[0].locator for e in quotes} == set(ids)
+    # The link points at the record's own evidence row; nothing is copied.
+    assert q(ws_root, "SELECT count(*) AS n FROM edge_evidence")[0]["n"] == 4
+    [report] = json.loads(cli("inspect", "--workspace", str(ws_root), "--json").stdout)[
+        "workspaces"
+    ]
+    assert {r["kind"]: r["backed"] for r in report["graph"] if r["table"] == "edge"} == {
+        "uses": 2,
+        "quotes": 2,
+    }
+    ws = open_workspace(ws_root)
+    try:
+        with pytest.raises(sqlite3.IntegrityError, match="never modified"):
+            ws.conn.execute("UPDATE edge_evidence SET evidence_id = evidence_id")
+    finally:
+        ws.close()
+
+
+def test_backing_an_edge_with_evidence_the_payload_lacks_fails_the_run(cli, ws_root, backed):
+    res = run(cli, ws_root, backed, "quote", "mode=elsewhere")
+    assert res.exit_code == 1, res.output
+    [failed] = q(ws_root, "SELECT error FROM runs WHERE step = 'backedrecipe.quote'")
+    assert "backed_by evidence the payload does not carry" in failed["error"]
+    assert q(ws_root, "SELECT count(*) AS n FROM edges")[0]["n"] == 0

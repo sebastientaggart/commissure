@@ -53,6 +53,7 @@ from commissure.patterns.currency import (
     resolve_currency,
     supersession_date,
 )
+from commissure.patterns.graph_view import graph_elements, graph_html
 from commissure.patterns.table import (
     Column,
     OutputFile,
@@ -89,6 +90,8 @@ __all__ = [
     "Node",
     "deciding_actors",
     "deciding_edge",
+    "graph_elements",
+    "graph_html",
     "graph_rows",
     "legibility",
     "lineage",

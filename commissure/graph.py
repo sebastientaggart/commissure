@@ -15,8 +15,16 @@ envelope, so a snapshot never points at a row a later run superseded; callers jo
 across outcomes by `(kind, key)`. Provenance names item versions the subject owns: an
 item stage defaults to its own version, and a group or run stage must name at least one
 member for every row. Anything else fails the run, like evidence, because it is a recipe
-bug, not bad data. An edge's `evidence` is free text the recipe
-supplies and core does not check; it is not the core `Evidence` pointer.
+bug, not bad data.
+
+An edge says what it rests on with `backed_by`: `Evidence` objects the envelope's payload
+already carries, where core checked them and review samples them. Core finds each one in
+the payload and links the edge to that `evidence` row, so the edge shows the same checked
+passage and needs no second copy. One the payload does not carry fails the run. An edge's
+`evidence` is free text the recipe supplies and core does not check.
+
+    EdgeSpec(kind="about", source_item_key=item.key, target_entity_key=("topic", "cost"),
+             backed_by=(mention.evidence,))
 """
 
 from __future__ import annotations
@@ -30,6 +38,7 @@ from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from commissure.evidence import Evidence, find
 from commissure.workspace import utc_now
 
 if TYPE_CHECKING:
@@ -86,6 +95,7 @@ class EdgeSpec(BaseModel):
     weight: float | None = None
     evidence: str | None = None  # free text, unchecked; not the core Evidence pointer
     item_version_ids: tuple[int, ...] = ()
+    backed_by: tuple[Evidence, ...] = ()  # Evidence in the same payload, linked not copied
 
     @model_validator(mode="after")
     def _shape(self) -> EdgeSpec:
@@ -137,10 +147,18 @@ def index(
     subject_input: Item | Group,
     entities: tuple[EntitySpec, ...],
     edges: tuple[EdgeSpec, ...],
+    payload: BaseModel | None = None,
 ) -> None:
-    """Check and insert one envelope's graph. Raises `GraphError`, failing the run."""
+    """Check and insert one envelope's graph. Raises `GraphError`, failing the run.
+
+    `backed_by` evidence is matched to the payload by value; its `evidence` row was
+    written when the record was stored, inside the same transaction.
+    """
     if not entities and not edges:
         return
+    pointers: dict[Evidence, str] = {}
+    for pointer, ev in find(payload) if payload is not None else ():
+        pointers.setdefault(ev, pointer)
     members = _members(subject_input)
     allowed = {m.item_version_id for m in members}
     # Only an item stage has an obvious owner; a group or run stage says which members.
@@ -208,6 +226,25 @@ def index(
             "INSERT INTO edge_provenance (edge_id, item_version_id) VALUES (?, ?)",
             [(edge_id, v) for v in prov],
         )
+        backing = set()
+        for ev in spec.backed_by:
+            pointer = pointers.get(ev)
+            if pointer is None:
+                raise GraphError(
+                    f"edge {spec.kind!r} is backed_by evidence the payload does not carry"
+                    f" ({ev.kind!r} in item version {ev.item_version_id}); put that Evidence"
+                    " in the payload, where core checks it and review samples it"
+                )
+            row = conn.execute(
+                "SELECT e.id FROM evidence e JOIN outcomes o ON o.record_id = e.record_id"
+                " WHERE o.id = ? AND e.pointer = ?",
+                (outcome_id, pointer),
+            ).fetchone()
+            backing.add(row[0])
+        conn.executemany(
+            "INSERT INTO edge_evidence (edge_id, evidence_id) VALUES (?, ?)",
+            [(edge_id, e) for e in sorted(backing)],
+        )
 
 
 # --- queries (read only; current snapshot only) -----------------------------------
@@ -244,6 +281,9 @@ class EdgeRow:
     outcome_id: int
     run_id: int
     stale: bool
+    # The checked evidence the edge rests on, resolved (locator, page, OCR); `text` is
+    # None for a span whose parsed text was pruned.
+    backed_by: tuple[Evidence, ...] = ()
 
 
 _STALE = "(version_stale OR code_stale OR params_stale OR input_stale) AS stale"
@@ -299,6 +339,24 @@ def _endpoint(side: str, value: tuple[str, str] | str, where: list[str], params:
         params += [kind, key]
 
 
+# An edge's backing evidence, resolved as `Evidence` fields, in evidence-row order.
+_BACKING = """
+    SELECT coalesce(json_group_array(json_object(
+        'kind', e.kind, 'item_version_id', e.item_version_id,
+        'extracted_text_id', e.extracted_text_id, 'start', e.span_start, 'end', e.span_end,
+        'text', CASE WHEN e.span_start IS NOT NULL AND t.pruned_at IS NULL
+                     THEN substr(t.text, e.span_start + 1, e.span_end - e.span_start) END,
+        'page', e.page, 'locator', i.locator, 'via_ocr', e.via_ocr,
+        'confidence', e.confidence)), '[]')
+    FROM (SELECT ee.evidence_id FROM edge_evidence ee WHERE ee.edge_id = ce.edge_id
+          ORDER BY ee.evidence_id) b
+    JOIN evidence e ON e.id = b.evidence_id
+    JOIN item_versions v ON v.id = e.item_version_id
+    JOIN items i ON i.id = v.item_id
+    LEFT JOIN extracted_text t ON t.id = e.extracted_text_id
+"""
+
+
 def edges(
     conn: sqlite3.Connection,
     *,
@@ -322,7 +380,8 @@ def edges(
         params.append(target_unresolved)
     sql = (
         f"SELECT ce.*, {_STALE}, (SELECT json_group_array(p.item_version_id)"
-        "  FROM edge_provenance p WHERE p.edge_id = ce.edge_id) AS prov"
+        "  FROM edge_provenance p WHERE p.edge_id = ce.edge_id) AS prov,"
+        f" ({_BACKING}) AS backing"
         " FROM current_edges ce"
         + (" WHERE " + " AND ".join(where) if where else "")
         + " ORDER BY edge_id"
@@ -349,6 +408,9 @@ def edges(
             outcome_id=r["outcome_id"],
             run_id=r["run_id"],
             stale=bool(r["stale"]),
+            backed_by=tuple(
+                Evidence(**{**b, "via_ocr": bool(b["via_ocr"])}) for b in json.loads(r["backing"])
+            ),
         )
         for r in conn.execute(sql, params)
     ]

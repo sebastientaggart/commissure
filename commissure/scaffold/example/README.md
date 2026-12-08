@@ -19,7 +19,7 @@ Then look closer:
 
 ```sh
 uv run commissure inspect --only-errors      # what was set aside, and why
-uv run commissure inspect                    # includes the current graph: comments about topics
+uv run commissure inspect                    # includes the current graph: comments, topics, positions
 uv run commissure inspect --subject c21.pdf  # one comment: text, outcome, evidence (page 2)
 uv run commissure review checks              # the questions a reviewer answers
 uv run pytest                                # the acceptance gate in AGENTS.md

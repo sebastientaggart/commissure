@@ -40,7 +40,7 @@ Use these exact nouns, and don't invent synonyms:
 - Core findings are evidence too: parse issues that name pages are exposed as page evidence, read from their recorded diagnostics.
 - Evidence proves location. Whether it supports a paraphrase or a model's judgment is the reviewer's call.
 - Evidence belongs to its run's snapshot and is never modified. Each piece resolves to something a person can open: the original's source path, the stored blob, the page.
-- Graph rows carry provenance, not proof. A link a reader relies on also appears in the payload with its `Evidence`, so it is checked and can be sampled.
+- Graph rows carry provenance, not proof. A link a reader relies on also appears in the payload with its `Evidence`, so it is checked and can be sampled, and its `EdgeSpec` names that same `Evidence` in `backed_by` so the edge shows it.
 
 ### Verdicts
 
