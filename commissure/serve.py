@@ -42,6 +42,7 @@ from commissure.deliver.html import (
     _INLINE_BRAND,
     STATIC_DIR,
     _fragment,
+    expand_scripts,
     external_links_open_in_new_tab,
     page_external_resource_count,
 )
@@ -1780,6 +1781,7 @@ class InterfaceApp:
             "footer_html": self._resolve_footer_html(brand_dir, interface),
             "brand_css": brand_css_dir is not None,
             "review_mode": review_mode,
+            "scripts": () if review_mode else expand_scripts(interface.scripts),
         }
         template_name = "interface_root.html.j2" if partial else "interface.html.j2"
         html = external_links_open_in_new_tab(

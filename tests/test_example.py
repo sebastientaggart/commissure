@@ -85,10 +85,33 @@ def test_example_runs_offline_and_serves_its_results(cli, example):
         (g["table"], g["kind"]): g
         for g in json.loads(cli("inspect", "--json").stdout)["workspaces"][0]["graph"]
     }
-    assert set(graph) == {("entity", "topic"), ("edge", "about")}
-    assert mentions > 0
+    records = list(Pipeline(example / "workspace", example / "recipe").records("extract").values())
+    positions = sum(1 for r in records if r.payload is not None and r.payload["position"])
+    assert set(graph) == {
+        ("entity", "topic"),
+        ("edge", "about"),
+        ("entity", "position"),
+        ("edge", "states"),
+    }
+    assert mentions > 0 and positions > 0
     assert graph["entity", "topic"]["n"] == graph["edge", "about"]["n"] == mentions
+    assert graph["entity", "position"]["n"] == graph["edge", "states"]["n"] == positions
     assert graph["edge", "about"]["unresolved"] == graph["edge", "about"]["stale"] == 0
+
+    # The page draws that graph: Cytoscape and graph.js load, and the inline data names
+    # every comment with a record by file name.
+    assert '<script src="/static/graph.js">' in page
+    data = re.search(r'id="comment-graph-data">(.*?)</script>', page)
+    assert data is not None
+    labels = {n["label"] for n in json.loads(data.group(1))["nodes"] if n["group"] == "item"}
+    cited = {
+        ev["locator"]
+        for r in records
+        if r.payload is not None
+        for ev in [r.payload["position_evidence"], *(m["evidence"] for m in r.payload["topics"])]
+        if ev is not None
+    }
+    assert labels == cited
 
     # The interface reads the graph back: each topic lists the comments whose edge points at
     # it, and that agrees with the checked Mentions in the payloads.

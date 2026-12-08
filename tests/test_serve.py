@@ -252,6 +252,18 @@ def test_serve_cli_requires_workspace_and_recipe_outside_solution_dir(cli, tmp_p
             'Interface(title="Valid", brand_dir="missing_brand", render=lambda v: "")',
             "INTERFACE.brand_dir",
         ),
+        (
+            'Interface(title="Valid", scripts=("missing.js",), render=lambda v: "")',
+            "INTERFACE.scripts",
+        ),
+        (
+            'Interface(title="Valid", scripts=("../report.js",), render=lambda v: "")',
+            "INTERFACE.scripts",
+        ),
+        (
+            'Interface(title="Valid", scripts=["cytoscape.min.js"], render=lambda v: "")',
+            "INTERFACE.scripts",
+        ),
     ],
 )
 def test_invalid_interface_declarations_fail_at_load(tmp_path, interface_expr, expected_msg):

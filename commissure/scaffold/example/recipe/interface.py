@@ -2,13 +2,16 @@
 
 A body fragment built from core's `report.css` primitives (`.kpis`, `.chart-bars`, badges);
 core supplies the page shell, the pipeline steps, and `/review` for grading samples.
-"Comments by topic" is the graph read path: `view.edges` answers which comments raise a
-topic, and each edge joins back to its record by item key for the checked quote.
+"How comments connect" draws the graph (`commissure.patterns.graph_view`; `scripts` loads
+Cytoscape and core's `graph.js`). "Comments by topic" is the graph read path: `view.edges`
+answers which comments raise a topic, and each edge joins back to its record by item key
+for the checked quote.
 """
 
 from html import escape
 
 from commissure.api import Interface, InterfaceView
+from commissure.patterns.graph_view import graph_elements, graph_html
 
 BADGE = {"support": "badge-ok", "oppose": "badge-err", None: "badge-warn"}
 
@@ -45,6 +48,34 @@ def _comments_by_topic(view: InterfaceView, topics: list[str]) -> str:
     return (
         "<section><h2>Comments by topic</h2><table><thead><tr><th>Topic</th>"
         "<th>Raised in</th></tr></thead><tbody>" + "".join(rows) + "</tbody></table></section>"
+    )
+
+
+def _original_url(ev) -> str:
+    """Core's review pages serve each original: HTML as a sanitized view, others as stored."""
+    route = "html" if (ev.locator or "").endswith(".html") else "original"
+    return f"/review/{route}/{ev.item_version_id}"
+
+
+def _graph(view: InterfaceView) -> str:
+    """Comments linked to the topics they raise and the position they state.
+
+    A comment node is labeled with its file name and opens its original; selecting a link
+    shows the quote it rests on.
+    """
+    labels, links = {}, {}
+    for rec in view.records("extract"):
+        c = rec.payload
+        ev = c.position_evidence or next((m.evidence for m in c.topics), None)
+        if ev is not None:
+            labels[rec.subject_key] = ev.locator or rec.subject_key
+            links[rec.subject_key] = _original_url(ev)
+    elements = graph_elements(view.entities(), view.edges(), labels=labels, links=links)
+    return (
+        "<section><h2>How comments connect</h2><p>Each comment links to the topics it raises "
+        "and the position it states. Select a node or a link to see where it comes from.</p>"
+        + graph_html(elements, element_id="comment-graph", label="Comments, topics, positions")
+        + "</section>"
     )
 
 
@@ -95,6 +126,7 @@ def render(view: InterfaceView) -> str:
     return (
         f'<section><h2>Proposal 7 comments</h2><div class="kpis">{kpis}</div></section>'
         f'<section><h2>Topics raised</h2><ul class="chart-bars">{bars}</ul></section>'
+        + _graph(view)
         + _comments_by_topic(view, list(t.topics))
         + f"<section><h2>Set aside</h2><ul>{set_aside or '<li>None</li>'}</ul></section>"
         "<section><h2>Every comment, with its evidence</h2><p>Grade a random sample against "
@@ -109,4 +141,5 @@ INTERFACE = Interface(
     title="Proposal 7 public comments",
     subtitle="A Commissure example: fictional comments, deterministic extraction, cited results.",
     render=render,
+    scripts=("cytoscape.min.js",),
 )

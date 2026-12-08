@@ -10,6 +10,9 @@
   <link rel="stylesheet" href="/static/brand/brand.css">
   {% endif %}
   <script src="/static/htmx.min.js"></script>
+  {% for name in scripts %}
+  <script src="/static/{{ name }}"></script>
+  {% endfor %}
 </head>
 <body>
   {% include "interface_root.html.j2" %}

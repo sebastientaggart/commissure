@@ -152,6 +152,15 @@ def test_chart_js_is_copied_only_when_requested(tmp_path: Path) -> None:
     assert (out / "static" / "report.js").is_file()
 
 
+def test_cytoscape_brings_the_graph_view_script(tmp_path: Path) -> None:
+    out = tmp_path / "out"
+    html = _page(tmp_path, None, scripts=("cytoscape.min.js",), outputs_dir=out)
+    assert html.index('src="static/cytoscape.min.js"') < html.index('src="static/graph.js"')
+    assert (out / "static" / "graph.js").is_file()
+    assert (out / "static" / "licenses" / "cytoscape.LICENSE.txt").is_file()
+    assert not (out / "static" / "charts.js").exists()
+
+
 def test_unknown_script_is_refused_and_writes_nothing(tmp_path: Path) -> None:
     out = tmp_path / "out"
     with pytest.raises(FileNotFoundError):

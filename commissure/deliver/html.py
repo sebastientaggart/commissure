@@ -18,8 +18,9 @@ the file as opened, with no server. Without the script the page is still the
 full page and the table is still the full table.
 
 Pass ``scripts`` to copy an extra vendored file next to the page
-(``chart.umd.min.js``, ``cytoscape.min.js``). Passing ``chart.umd.min.js``
-automatically adds first-party ``charts.js`` right after it, which reads the
+(``chart.umd.min.js``, ``cytoscape.min.js``). Passing ``cytoscape.min.js`` adds
+first-party ``graph.js``, which draws ``commissure.patterns.graph_view`` markup.
+Passing ``chart.umd.min.js`` adds first-party ``charts.js`` right after it, which reads the
 ``--chart-*`` tokens from ``report.css`` (or ``brand/brand.css``), configures
 ``Chart.defaults``, and exposes ``window.CommissureCharts`` (``color``,
 ``colorFor``, ``capLabels``, ``referenceLines``). Inline chart data in the body:
@@ -210,17 +211,19 @@ def _clean_static_prefix(static_prefix: str) -> str:
     return prefix
 
 
-def _expand_scripts(scripts: tuple[str, ...]) -> tuple[str, ...]:
-    """Attach first-party ``charts.js`` after ``chart.umd.min.js`` when requested."""
+# A vendored library and the first-party script that configures it, loaded right after it.
+_COMPANION_SCRIPTS = {"chart.umd.min.js": "charts.js", "cytoscape.min.js": "graph.js"}
+
+
+def expand_scripts(scripts: tuple[str, ...]) -> tuple[str, ...]:
+    """Check each name and attach first-party companions (``charts.js``, ``graph.js``)."""
     expanded: list[str] = []
     for name in scripts:
+        _require_script(name)
         expanded.append(name)
-        if (
-            name == "chart.umd.min.js"
-            and "charts.js" not in scripts
-            and "charts.js" not in expanded
-        ):
-            expanded.append("charts.js")
+        companion = _COMPANION_SCRIPTS.get(name)
+        if companion and companion not in scripts and companion not in expanded:
+            expanded.append(companion)
     return tuple(expanded)
 
 
@@ -244,9 +247,7 @@ def render_page(
     writes nothing.
     """
     clean_prefix = _clean_static_prefix(static_prefix)
-    for name in scripts:
-        _require_script(name)
-    effective_scripts = _expand_scripts(scripts)
+    effective_scripts = expand_scripts(scripts)
     for name in effective_scripts:
         _require_script(name)
     if brand_dir is not None and not brand_dir.is_dir():

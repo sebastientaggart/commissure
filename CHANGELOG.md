@@ -7,6 +7,11 @@ Changes to Commissure core that a solution author may need to act on. A solution
 - **Added:** a new capability a solution may want to adopt, such as a helper graduated to `commissure/patterns/` that replaces code in a recipe.
 - History before 0.3.0 is in git.
 
+## Unreleased
+
+- **Added:** A graph view. `commissure.patterns.graph_view.graph_elements(entities, edges, labels=..., links=...)` turns the rows from `ctx.entities()`/`ctx.edges()` (or `view.*`) into nodes and edges, and `graph_html(...)` returns the markup. Load the scripts with `render_page(..., scripts=("cytoscape.min.js",))` in a deliverable or the new `Interface(..., scripts=("cytoscape.min.js",))` in an interface; core's `graph.js` comes with Cytoscape. It offers search, filters by node and link kind, a toggle for unresolved targets, Focus on a node's neighborhood, a side panel with attributes, connections, and each link's evidence text, and PNG download. Large graphs open on the most linked nodes. The example solution draws comments, topics, and positions; see the guide, "Entities and Edges". No recipe changes; run `uv run commissure agent-kit` for the updated guide and skill.
+- **Added:** `Interface.scripts` loads vendored scripts in the served page, as `render_page`'s `scripts` does for files: `("chart.umd.min.js",)` brings `charts.js`, `("cytoscape.min.js",)` brings `graph.js`. An unknown name fails at load.
+
 ## 0.5.2
 
 - **Added:** `/review` now shows `.html` and `.htm` originals inline in the instance viewer via `GET /review/html/<version>`, re-rendered with an allowlist into script-free markup under `Content-Security-Policy: sandbox; default-src 'none'` (with a hash-pinned inline stylesheet and zero subresource requests). Raw HTML bytes at `/review/original/<version>` remain a download, unchanged. No recipe changes; run `uv run commissure agent-kit` for the updated guide wording.
