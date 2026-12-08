@@ -1,6 +1,6 @@
 [project]
 name = "commissure"
-version = "0.5.2"
+version = "0.5.3"
 description = "Document pipelines with receipts: local Python framework and CLI for multi-step extraction, verified citations, and measured error rates."
 readme = "README.md"
 license = "MIT"
