@@ -29,6 +29,8 @@ def cite(ctx, item):
         ev = Evidence.on_page(item, ctx.params["page"], kind="page")
     elif mode == "whole":
         ev = Evidence.whole_item(item, kind="cleaned_text")
+    elif mode == "bare_page":  # built by hand, without the text row its page number reads
+        ev = Evidence(kind="page", item_version_id=item.item_version_id, page=ctx.params["page"])
     elif mode in broken:
         ev = ev.model_copy(update=broken[mode])
     return Cited(quote=needle, evidence=[ev])

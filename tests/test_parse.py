@@ -460,6 +460,41 @@ def test_docx_merged_cells_appear_once(tmp_path):
     ]
 
 
+def test_docx_short_row_does_not_take_cells_from_the_next_row(tmp_path):
+    """Word lets a row end before the last column; each row keeps its own cells."""
+    from docx import Document
+
+    from commissure.parse.office import parse_docx
+
+    doc = Document()
+    table = doc.add_table(rows=3, cols=3)
+    for r in range(3):
+        for c in range(3):
+            table.cell(r, c).text = f"{r}{c}"
+    short = table._tbl.tr_lst[1]
+    short.remove(short.tc_lst[2])
+    path = tmp_path / "short.docx"
+    doc.save(path)
+    assert parse_docx(path).tables[0]["rows"] == [
+        ["00", "01", "02"],
+        ["10", "11"],
+        ["20", "21", "22"],
+    ]
+
+
+def test_csv_blank_lines_count_toward_the_row_limit(tmp_path):
+    """Each blank line is a row held in memory, so the limit bounds them too."""
+    from commissure.limits import LimitExceeded, Limits
+    from commissure.parse.tabular import parse_csv
+
+    path = tmp_path / "gaps.csv"
+    path.write_text("a,b\n" + "\n" * 10 + "1,2\n")
+    assert len(parse_csv(path, Limits(max_table_rows=12)).tables[0]["rows"]) == 12
+    with pytest.raises(LimitExceeded) as err:
+        parse_csv(path, Limits(max_table_rows=11))
+    assert err.value.code == "too_many_rows"
+
+
 def test_re_added_identical_file_gets_text_for_its_new_version(cli, parsed, ws_root, corpus):
     content = (corpus / "table.csv").read_bytes()
     (corpus / "table.csv").unlink()

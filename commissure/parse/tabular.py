@@ -213,7 +213,6 @@ def parse_csv(path: Path, limits: Limits = DEFAULT_LIMITS) -> ParsedDoc:
     encoding, flags = detect_encoding(path)
     errors = "replace" if encoding == "cp1252" else "strict"
     rows: list[list[Any]] = []
-    nonempty_rows = 0
     total_cells = 0
     with path.open(encoding=encoding, errors=errors, newline="") as f:
         delimiter = detect_delimiter(f.read(SNIFF_BYTES)) or ","
@@ -227,17 +226,14 @@ def parse_csv(path: Path, limits: Limits = DEFAULT_LIMITS) -> ParsedDoc:
                     actual=total_cells,
                     limit=limits.max_table_cells,
                 )
-            norm = [_value(v) for v in raw_row]
-            if any(v is not None for v in norm):
-                nonempty_rows += 1
-                if nonempty_rows > limits.max_table_rows:
-                    raise LimitExceeded(
-                        "too_many_rows",
-                        f"CSV exceeds max_table_rows ({limits.max_table_rows})",
-                        actual=nonempty_rows,
-                        limit=limits.max_table_rows,
-                    )
-            rows.append(norm)
+            rows.append([_value(v) for v in raw_row])
+            if len(rows) > limits.max_table_rows:
+                raise LimitExceeded(
+                    "too_many_rows",
+                    f"CSV exceeds max_table_rows ({limits.max_table_rows})",
+                    actual=len(rows),
+                    limit=limits.max_table_rows,
+                )
     for flag in flags:
         b.issue(flag)
     width = len(rows[0]) if rows else 0

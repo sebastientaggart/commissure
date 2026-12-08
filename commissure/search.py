@@ -20,10 +20,10 @@ from commissure.recipes import parsers_for
 SNIPPET_CONTEXT = 80
 DEFAULT_LIMIT = 20
 DEFAULT_TEXT = ("ocr", "default")
-# Sentinels for FTS5 highlight(); must not appear in extracted text. Spans come from
-# highlight() because SQLite's FTS5 rejects offsets() here.
-_HL_OPEN = "\x1e"
-_HL_CLOSE = "\x1f"
+# Noncharacter sentinels for FTS5 highlight() (avoid ASCII control chars that may appear
+# in raw extracted text). Spans come from highlight() because FTS5 rejects offsets() here.
+_HL_OPEN = "\ufdd0\ufdd1"
+_HL_CLOSE = "\ufdd2\ufdd3"
 
 
 class SearchUsageError(ValueError):
@@ -108,20 +108,19 @@ def _spans_from_highlight(marked: str) -> list[tuple[int, int]]:
     orig = 0
     open_len = len(_HL_OPEN)
     close_len = len(_HL_CLOSE)
-    while i < len(marked):
-        if marked.startswith(_HL_OPEN, i):
-            i += open_len
-            start = orig
-            j = marked.find(_HL_CLOSE, i)
-            if j < 0:
-                break
-            term = marked[i:j]
-            spans.append((start, start + len(term)))
-            orig += len(term)
-            i = j + close_len
-        else:
-            orig += 1
-            i += 1
+    while True:
+        pos = marked.find(_HL_OPEN, i)
+        if pos < 0:
+            break
+        orig += pos - i
+        term_start = pos + open_len
+        end = marked.find(_HL_CLOSE, term_start)
+        if end < 0:
+            break
+        term_len = end - term_start
+        spans.append((orig, orig + term_len))
+        orig += term_len
+        i = end + close_len
     return spans
 
 
@@ -215,38 +214,34 @@ def search(
         ).fetchall()
     except sqlite3.OperationalError as exc:
         raise SearchUsageError(f"invalid FTS query: {exc}") from exc
-    rows = conn.execute(sql, params).fetchall()
-
-    if parser is None:
-        by_item: dict[int, dict[str, sqlite3.Row]] = {}
-        for row in rows:
-            by_item.setdefault(row["item_id"], {})[row["parser"]] = row
-        chosen: list[sqlite3.Row] = []
-        for item_id, by_parser in by_item.items():
-            # Keep the preferred parser's MATCH row only. If that parser exists in
-            # current_text but did not MATCH, the item is absent.
-            locator = next(iter(by_parser.values()))["locator"]
-            pref = _preferred_parser(
-                locator,
-                {
-                    r["parser"]: r
-                    for r in conn.execute(
-                        "SELECT * FROM current_text WHERE item_id = ?", (item_id,)
-                    )
-                },
-            )
-            if pref is not None and pref in by_parser:
-                chosen.append(by_parser[pref])
-        rows = chosen
-
-    rows = sorted(rows, key=lambda r: r["extracted_text_id"])
+    # Stream matches in `extracted_text_id` order and stop as soon as `limit` hits are
+    # collected, avoiding loading full text blobs for every matching document in the corpus.
+    preferred_cache: dict[int, str | None] = {}
     hits: list[Hit] = []
-    for row in rows:
-        highlighted = None if phrase else row["fts_highlight"]
-        row_hits = _hits_from_row(row, phrase=phrase, query=query, highlighted=highlighted)
-        row_hits.sort(key=lambda h: h.start)
-        for hit in row_hits:
-            hits.append(hit)
-            if len(hits) >= limit:
-                return hits
+    cursor = conn.execute(sql, params)
+    try:
+        for row in cursor:
+            if parser is None:
+                item_id = row["item_id"]
+                if item_id not in preferred_cache:
+                    # Keep the preferred parser's MATCH row only (selecting only parser/stale).
+                    by_parser = {
+                        r["parser"]: r
+                        for r in conn.execute(
+                            "SELECT parser, stale FROM current_text WHERE item_id = ?",
+                            (item_id,),
+                        )
+                    }
+                    preferred_cache[item_id] = _preferred_parser(row["locator"], by_parser)
+                if row["parser"] != preferred_cache[item_id]:
+                    continue
+            highlighted = None if phrase else row["fts_highlight"]
+            row_hits = _hits_from_row(row, phrase=phrase, query=query, highlighted=highlighted)
+            row_hits.sort(key=lambda h: h.start)
+            for hit in row_hits:
+                hits.append(hit)
+                if len(hits) >= limit:
+                    return hits
+    finally:
+        cursor.close()
     return hits

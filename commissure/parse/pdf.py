@@ -165,10 +165,14 @@ def parse_pdfium(path: Path, limits: Limits = DEFAULT_LIMITS) -> ParsedDoc:
         def page_text(_page, number):
             with _PDFIUM:
                 page = doc[number - 1]
-                textpage = page.get_textpage()
-                text = textpage.get_text_range()
-                textpage.close()
-                page.close()
+                textpage = None
+                try:
+                    textpage = page.get_textpage()
+                    text = textpage.get_text_range()
+                finally:
+                    if textpage is not None:
+                        textpage.close()
+                    page.close()
             return _clean_pdfium(text), []
 
         return _parse(path, page_text, limits=limits)

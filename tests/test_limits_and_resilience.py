@@ -575,3 +575,70 @@ def test_parse_process_pool_enforces_hard_timeout_and_instant_cancel(tmp_path, m
             timer.cancel()
     finally:
         pool.close()
+
+
+def test_parse_process_pool_never_signals_a_dead_idle_workers_pid(tmp_path, monkeypatch):
+    """A reaped worker's pid can be given to another process, and a worker leads a process
+    group named by its pid: signalling the old number could kill something else."""
+    import commissure.parse.pool as pool_mod
+    from commissure.limits import Limits
+
+    blob = tmp_path / "a.json"
+    blob.write_text('{"ok": 1}', encoding="utf-8")
+    pool = pool_mod.ParseProcessPool(max_workers=2, limits=Limits(max_parse_seconds=30.0))
+    signalled: list[int] = []
+    try:
+        assert pool.parse_item("json", blob).outcome == "valid"
+        [slot] = pool._idle
+        dead_pid = slot.proc.pid
+        slot.proc.kill()  # dies while idle (the OOM killer, say); join reaps it
+        slot.proc.join()
+        monkeypatch.setattr(pool_mod.os, "killpg", lambda pid, sig: signalled.append(pid))
+        assert pool.parse_item("json", blob).outcome == "valid"  # finds it dead, starts another
+    finally:
+        pool.close()
+    assert dead_pid not in signalled
+
+
+def test_parse_worker_that_dies_mid_parse_takes_what_it_started_with_it(tmp_path):
+    """A `tesseract` outlives the worker that ran it, and nothing else would stop it: the
+    worker's timeout on it died with the worker."""
+    import contextlib
+    import os
+    import signal
+    import subprocess
+
+    from commissure.limits import Limits
+    from commissure.parse.pool import ParseProcessPool
+
+    blob = tmp_path / "slow.json"
+    blob.write_text('{"ok": 1}', encoding="utf-8")
+    pool = ParseProcessPool(max_workers=1, limits=Limits(max_parse_seconds=60.0))
+    result = {}
+    waiting = threading.Thread(
+        target=lambda: result.update(env=pool.parse_item("json", blob, _test_sleep_s=30.0))
+    )
+    waiting.start()
+    started = None
+    try:
+        pid = None
+        deadline = time.monotonic() + 30
+        while pid is None and time.monotonic() < deadline:  # until the worker leads its group
+            for slot in list(pool._active):
+                with contextlib.suppress(ProcessLookupError):
+                    if os.getpgid(slot.proc.pid) == slot.proc.pid:
+                        pid = slot.proc.pid
+            time.sleep(0.02)
+        assert pid is not None
+        # Stands in for a `tesseract` the worker started: a process in the worker's group.
+        started = subprocess.Popen(
+            [sys.executable, "-c", "import time; time.sleep(60)"], process_group=pid
+        )
+        os.kill(pid, signal.SIGKILL)
+        waiting.join(15)
+        assert result["env"].reason_code == "parse_error"
+        assert started.wait(timeout=10) == -signal.SIGKILL
+    finally:
+        if started is not None and started.poll() is None:
+            started.kill()
+        pool.close()

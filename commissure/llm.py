@@ -440,11 +440,11 @@ def _secret_values() -> list[str]:
     return sorted(set(secrets), key=len, reverse=True)
 
 
-def _scrub_secrets(text: str | None) -> str | None:
+def _scrub_secrets(text: str | None, secrets: Sequence[str] | None = None) -> str | None:
     if not text:
         return text
     out = text
-    for secret in _secret_values():
+    for secret in _secret_values() if secrets is None else secrets:
         if secret in out:
             out = out.replace(secret, "[REDACTED]")
     return out
@@ -621,7 +621,7 @@ class PydanticAITransport:
                 extra_body["reasoning_effort"] = effort
         if (
             req.schema is not None
-            and req.provider in ("llamacpp", "openai-compatible")
+            and req.provider == "llamacpp"
             and "response_format" not in extra_body
         ):
             # Enable `llama.cpp`'s native JSON/Harmony PEG grammar constraint at token-sampling
@@ -688,7 +688,7 @@ class PydanticAITransport:
             )
             return OpenAIChatModel(req.model, provider=OllamaProvider(openai_client=client)), client
 
-        if req.provider in ("llamacpp", "openai-compatible"):
+        if req.provider == "llamacpp":
             from openai import AsyncOpenAI
             from pydantic_ai.models.openai import OpenAIChatModel
             from pydantic_ai.providers.openai import OpenAIProvider
@@ -1133,6 +1133,7 @@ class LlmSeam:
     transport: Transport | None = None
     subject_key_getter: Callable[[], str] = lambda: "run"
     on_before_call: Callable[[str], None] | None = None
+    cancel_event: Any = None
     _lock: threading.Lock = field(default_factory=threading.Lock, init=False)
     _consecutive_failures: int = field(default=0, init=False)
     breaker_error: SystematicModelFailure | None = field(default=None, init=False)
@@ -1270,12 +1271,12 @@ class LlmSeam:
 
         def _run_one(c: TextChunk) -> list[tuple[TextChunk, Extraction[T]]]:
             with self._lock:
-                saved_failures = self._consecutive_failures
-                saved_breaker = self.breaker_error
+                breaker_before = self.breaker_error
 
             parts = build_parts(c)
             last_exc: Exception | None = None
             skip_retry = False
+            added_failures = 0
             try:
                 ext = self.extract(schema, system=system, parts=parts, params=params)
                 return [(c, ext)]
@@ -1284,6 +1285,7 @@ class LlmSeam:
                 skip_retry = True
             except ExtractionFailed as exc:
                 last_exc = exc
+                added_failures += 1
             except LLMTransportError as exc:
                 if "peg-native format" not in str(exc).lower():
                     raise
@@ -1294,8 +1296,11 @@ class LlmSeam:
                 try:
                     ext = self.extract(schema, system=system, parts=parts, params=merged_retry)
                     return [(c, ext)]
-                except (InputTooLarge, ExtractionFailed) as exc:
+                except InputTooLarge as exc:
                     last_exc = exc
+                except ExtractionFailed as exc:
+                    last_exc = exc
+                    added_failures += 1
                 except LLMTransportError as exc:
                     if "peg-native format" not in str(exc).lower():
                         raise
@@ -1305,10 +1310,24 @@ class LlmSeam:
                 sub_chunks = c.split_half()
                 if len(sub_chunks) > 1 and all(sc.tokens < c.tokens for sc in sub_chunks):
                     # Subdividing an oversized or reasoning-heavy chunk is adaptive recovery,
-                    # not a terminal leaf failure; restore the circuit-breaker counter.
-                    with self._lock:
-                        self._consecutive_failures = saved_failures
-                        self.breaker_error = saved_breaker
+                    # not a terminal leaf failure: unwind only this attempt's failures without
+                    # clobbering failures or a breaker tripped by sibling worker threads.
+                    if added_failures:
+                        with self._lock:
+                            self._consecutive_failures = max(
+                                0, self._consecutive_failures - added_failures
+                            )
+                            max_f = int(
+                                self.stage_params.get(
+                                    "max_consecutive_failures", DEFAULT_MAX_CONSECUTIVE_FAILURES
+                                )
+                            )
+                            if (
+                                breaker_before is None
+                                and self.breaker_error is not None
+                                and self._consecutive_failures < max_f
+                            ):
+                                self.breaker_error = None
                     out_sub: list[tuple[TextChunk, Extraction[T]]] = []
                     for sc in sub_chunks:
                         out_sub.extend(_run_one(sc))
@@ -1363,18 +1382,20 @@ class LlmSeam:
                 "sampling_params": sampling,
             }
         )
+        secrets = _secret_values()
         request_json = _canonical(
             {
                 "provider": target.provider,
                 "model": target.model,
-                "system": _scrub_secrets(system) or "",
+                "system": _scrub_secrets(system, secrets) or "",
                 "parts": [
-                    [_scrub_secrets(lbl) or "", _scrub_secrets(txt) or ""] for lbl, txt in raw_parts
+                    [_scrub_secrets(lbl, secrets) or "", _scrub_secrets(txt, secrets) or ""]
+                    for lbl, txt in raw_parts
                 ],
                 "schema": schema_json,
                 "sampling_params": sampling,
                 "mode": mode,
-                "user_message": _scrub_secrets(user_message) or "",
+                "user_message": _scrub_secrets(user_message, secrets) or "",
             }
         )
         est_input_tokens = estimate_tokens(system) + estimate_tokens(user_message)
@@ -1479,6 +1500,10 @@ class LlmSeam:
             backoff = 0.05
 
             while True:
+                if self.cancel_event is not None and self.cancel_event.is_set():
+                    from commissure.runner import RunCancelled
+
+                    raise RunCancelled("interrupted by shutdown")
                 attempt += 1
                 call_t0 = time.monotonic()
                 try:
@@ -1498,7 +1523,13 @@ class LlmSeam:
                     if err.transient and remaining > 0:
                         sleep_s = min(backoff, remaining)
                         if sleep_s > 0:
-                            time.sleep(sleep_s)
+                            if self.cancel_event is not None:
+                                if self.cancel_event.wait(sleep_s):
+                                    from commissure.runner import RunCancelled
+
+                                    raise RunCancelled("interrupted by shutdown") from None
+                            else:
+                                time.sleep(sleep_s)
                         if (time.monotonic() - retry_start_t) < retry_budget_s:
                             backoff = min(backoff * 2.0, 2.0)
                             continue

@@ -61,7 +61,7 @@ A workspace holds one operational cycle, such as one review, one docket, or one 
 
 - polite per-host spacing;
 - a source stops at its first bot challenge (exit 3, resumable; exit 1 if any source failed) and never poses as a browser;
-- PDF or HTML only, and never overwriting different bytes;
+- `http` and `https` URLs, PDF or HTML only, and never overwriting different bytes;
 - each page's own PDFs under the site's document `path_prefix`, otherwise the page as HTML;
 - `import_saved` for documents a person saves by hand when a site refuses scripts.
 
@@ -78,7 +78,7 @@ Every ingest stamps a recipe-defined `--role` (default `corpus`) on the folder's
 
 ### Sources and Versions
 
-Ingest maps each `(source, locator)` to append-only item versions, recording the bytes hash, size, role, run, the predecessor version, and a tombstone when a file disappears. A source folder inside the solution folder is stored as a relative path (`intake/<batch>`), so moving or renaming the solution folder keeps its identity. A folder outside it is stored as an absolute path. If that folder moves, rewrite the stored path in place, keeping source IDs, items, and verdicts:
+Ingest maps each `(source, locator)` to append-only item versions, recording the bytes hash, size, role, run, the predecessor version, and a tombstone when a file disappears. A source folder is never inside `workspace/`, nor `workspace/` inside it: ingest refuses both. A source folder inside the solution folder is stored as a relative path (`intake/<batch>`), so moving or renaming the solution folder keeps its identity. A folder outside it is stored as an absolute path. If that folder moves, rewrite the stored path in place, keeping source IDs, items, and verdicts:
 
 ```sh
 uv run commissure sources relocate /old/path /new/path --dry-run --json
@@ -211,11 +211,13 @@ The latest outcome and the latest valid one are kept apart. If a new version of 
 
 ### Evidence
 
-A payload field of core's `Evidence` type is a checked pointer into the text the stage was given. Recipes never define their own.
+A payload field of core's `Evidence` type is a checked pointer into the text the stage was given. Recipes never define their own, and build it with one of these:
 
 - `Evidence.span(item, start, end, kind=...)`: an exact slice of the text.
 - `Evidence.on_page(item, page, kind=...)`: one page.
 - `Evidence.whole_item(item, kind=...)`: the item as a whole.
+
+Keep `Evidence` in a field, list, tuple, or dict of the payload, never in a set: a set has no position to point at, so core refuses it.
 
 When the outcome is written, core checks that the subject owns the item, the text row is the one supplied, the offsets are in range, and the slice equals the quote. A mismatch fails the run as a recipe bug. Core, never the recipe, fills in the page, whether the text came from OCR, and the OCR confidence. A stage may carry an `Evidence` copied unchanged from an upstream record. When the recipe cleaned or decoded the text it quotes (HTML entities inside a JSON field), the evidence points at the whole item and says so in its `kind`; it never points at a near match.
 
@@ -376,7 +378,7 @@ Stage(
 
 ## 5. Running and Inspecting
 
-Every command takes `--json`. In a solution folder, `--recipe` and `--workspace` default to `./recipe` and `./workspace`. `commissure run` shows live progress on `stderr` when it's a terminal (`--progress` / `--no-progress` override), so cron runs stay quiet. Exit codes are the same everywhere:
+Every command takes `--json`. In a solution folder, `--workspace` and `--recipe` default to `./workspace` and `./recipe` together: name a workspace (`--workspace` or `COMMISSURE_WORKSPACE`) and no recipe is assumed, so pass `--recipe` too. `commissure run` shows live progress on `stderr` when it's a terminal (`--progress` / `--no-progress` override), so cron runs stay quiet. Exit codes are the same everywhere:
 
 - `0`: succeeded, or a clean `noop` when nothing changed
 - `1`: the run or a gate failed

@@ -51,12 +51,17 @@ from commissure.deliver.html import (
 )
 from commissure.graph import EdgeRow, EntityRow
 from commissure.ingest import check_folder_source, effective_ignore, ingest_folder
-from commissure.inspect import open_readonly
 from commissure.limits import Limits, is_limit_quarantine_stale, resolve_limits
 from commissure.llm import validate_stage_llm
 from commissure.parse import DEFAULT_FOR, PARSERS, ParserUnavailable, extension
 from commissure.parse.step import parse_plan
-from commissure.progress import estimate_remaining_seconds, format_remaining
+from commissure.progress import (
+    estimate_remaining_seconds,
+    format_remaining,
+)
+from commissure.progress import (
+    format_elapsed as _format_elapsed,
+)
 from commissure.recipes import (
     Interface,
     Recipe,
@@ -75,15 +80,15 @@ from commissure.search import Hit, search
 from commissure.workspace import (
     DB_NAME,
     LOCK_NAME,
-    MIGRATIONS,
     OUTPUTS_DIR,
     WorkspaceError,
     WorkspaceLocked,
     check_root,
+    connect_readonly,
     lock,
+    open_readonly_workspace,
     open_workspace,
     resolve_source_uri,
-    schema_mismatch,
 )
 
 _TEMPLATES_DIR = Path(__file__).resolve().parent / "deliver" / "templates"
@@ -356,15 +361,6 @@ def _probe_external_lock(workspace_root: Path) -> tuple[bool, str | None]:
         return False, None
     finally:
         os.close(fd)
-
-
-def _format_elapsed(seconds: int) -> str:
-    clamped = max(0, int(seconds))
-    hrs, rem = divmod(clamped, 3600)
-    mins, secs = divmod(rem, 60)
-    if hrs > 0:
-        return f"{hrs}:{mins:02d}:{secs:02d}"
-    return f"{mins:02d}:{secs:02d}"
 
 
 def _seconds_since_iso(ts: str | None) -> int | None:
@@ -800,6 +796,7 @@ def _compute_stage_status(
     outputs_root: Path,
     usable_record_counts: dict[str, int],
     latest_stage_runs: dict[str, int],
+    parsed_ids: set[int] | None,
     *,
     order: int,
 ) -> tuple[StepStatus, tuple[RecordInfo, ...]]:
@@ -889,11 +886,8 @@ def _compute_stage_status(
         return mk(status="blocked", summary=f"Waiting for ingested items{role_note}"), recs
 
     if scope_items and stage.text is not None:
-        parsed_ids = {
-            r[0] for r in conn.execute("SELECT DISTINCT item_version_id FROM current_text")
-        }
         parseable = [ci for ci in scope_items if parsers_for(stage.text, ci["locator"])]
-        if parseable and not any(ci["item_version_id"] in parsed_ids for ci in parseable):
+        if parseable and not any(ci["item_version_id"] in (parsed_ids or ()) for ci in parseable):
             return mk(status="blocked", summary="Run parse first"), recs
 
     if latest_run and latest_run["status"] == "failed" and latest_run["id"] > completed_run_id:
@@ -950,12 +944,7 @@ def _compute_stage_status(
 
 def _open_current(db_path: Path) -> sqlite3.Connection:
     """Open `state.db` read-only, refusing a schema this code does not expect."""
-    conn = open_readonly(db_path)
-    version = conn.execute("PRAGMA user_version").fetchone()[0]
-    if version != len(MIGRATIONS):
-        conn.close()
-        raise WorkspaceError(schema_mismatch(db_path.parent, version, "serve"))
-    return conn
+    return open_readonly_workspace(db_path.parent, "serve")
 
 
 def _read_current[T](
@@ -1167,6 +1156,11 @@ def build_view(
         order = len(steps) + 1
 
         outputs_root = ws_root / OUTPUTS_DIR
+        parsed_ids = (
+            {r[0] for r in conn.execute("SELECT DISTINCT item_version_id FROM current_text")}
+            if current_items and any(s.text is not None for s in recipe.stages.values())
+            else None
+        )
         records_by_stage: dict[str, tuple[RecordInfo, ...]] = {}
         usable_counts: dict[str, int] = {}
         latest_stage_runs: dict[str, int] = {}
@@ -1179,6 +1173,7 @@ def build_view(
                 outputs_root,
                 usable_counts,
                 latest_stage_runs,
+                parsed_ids,
                 order=order,
             )
             steps.append(st)
@@ -1458,17 +1453,16 @@ class ActionContext(_CurrentQueries):
         db_path = self.workspace_root / DB_NAME
         if not db_path.is_file():
             return 0, {}, False
-        conn = open_readonly(db_path)
+        conn = connect_readonly(db_path)
         try:
             rows = conn.execute(
                 "SELECT item_version_id, locator, role FROM current_items"
             ).fetchall()
             roles = Counter(r["role"] for r in rows)
             bad_pdfs = conn.execute(
-                "SELECT 1 FROM outcomes o"
-                " JOIN current_items ci ON ci.item_version_id = o.item_version_id"
-                " WHERE o.stage = 'parse.pdfplumber'"
-                " AND o.outcome IN ('warning', 'quarantined') LIMIT 1"
+                "SELECT 1 FROM current_outcomes"
+                " WHERE stage = 'parse.pdfplumber'"
+                " AND outcome IN ('warning', 'quarantined') LIMIT 1"
             ).fetchone()
             needs_ocr = bad_pdfs is not None
             return len(rows), dict(roles), needs_ocr
@@ -1886,7 +1880,7 @@ class InterfaceApp:
         db_path = self.workspace_root / DB_NAME
         if db_path.is_file():
             placeholders = ",".join("?" for _ in candidate_rids)
-            conn = open_readonly(db_path)
+            conn = connect_readonly(db_path)
             try:
                 rows = conn.execute(
                     f"SELECT id, status, started_at, finished_at FROM runs"
@@ -1916,19 +1910,29 @@ class InterfaceApp:
         if candidate is None:
             return self._text_error(404, "not found")
         root = (self.workspace_root / OUTPUTS_DIR).resolve()
-        raw_bytes = candidate.read_bytes()
         rel_parts = candidate.relative_to(root).parts
-        html_text: str | None = None
         is_run_html = (
             candidate.suffix.lower() in (".html", ".htm")
             and len(rel_parts) >= 3
+            and rel_parts[1].isascii()
             and rel_parts[1].isdigit()
         )
-        if is_run_html:
-            try:
-                html_text = raw_bytes.decode("utf-8")
-            except UnicodeDecodeError:
-                html_text = None
+        if not is_run_html:
+            return HttpResponse(
+                status=200,
+                headers={
+                    "Content-Type": _content_type(candidate),
+                    "Cache-Control": "no-cache",
+                    "X-Content-Type-Options": "nosniff",
+                },
+                body=b"",
+                file=candidate,
+            )
+        raw_bytes = candidate.read_bytes()
+        try:
+            html_text: str | None = raw_bytes.decode("utf-8")
+        except UnicodeDecodeError:
+            html_text = None
         # Only `render_page` deliverables carry the shell slots; anything else is served as written.
         if html_text is None or "<!-- commissure-serve-controls -->" not in html_text:
             return _response(200, raw_bytes, _content_type(candidate), cache="no-cache")
@@ -2170,7 +2174,11 @@ class InterfaceApp:
             self._active_cancel_event = cancel_event
 
         def _worker() -> None:
-            worker_notice: Notice
+            worker_notice = Notice(
+                "Run stopped before finishing.",
+                is_error=True,
+                open_pipeline=is_pipeline_route,
+            )
             try:
                 assert recipe.interface is not None
                 ctx = ActionContext(

@@ -17,20 +17,18 @@ from typing import Any
 
 from rich.console import Console
 from rich.markup import escape
-from rich.table import Table
 
-from commissure.inspect import open_readonly
+from commissure.inspect import _table
 from commissure.parse import extension
 from commissure.probe.tabular import HEADER_ASSUMPTION, probe_csv, probe_xlsx
 from commissure.recipes import parsers_for
 from commissure.runner import canonical
 from commissure.workspace import (
     BLOBS_DIR,
-    DB_NAME,
     MIGRATIONS,
     BlobStore,
     WorkspaceError,
-    schema_mismatch,
+    open_readonly_workspace,
 )
 
 DEFAULT_TEXT = ("ocr", "default")
@@ -47,17 +45,11 @@ def recon_workspace(
     if min_repeat < 1:
         raise WorkspaceError("--min-repeat must be at least 1")
     root = root.resolve()
-    if not root.is_dir():
-        raise WorkspaceError(f"workspace path {root} is not a directory")
-    db_path = root / DB_NAME
-    if not db_path.is_file():
-        raise WorkspaceError(f"{root} has no {DB_NAME}")
-    conn = open_readonly(db_path)
+    conn = open_readonly_workspace(root, "recon")
     try:
-        version = conn.execute("PRAGMA user_version").fetchone()[0]
-        if version != len(MIGRATIONS):
-            raise WorkspaceError(schema_mismatch(root, version, "recon"))
-        return _report(conn, root, preference=preference, min_repeat=min_repeat, version=version)
+        return _report(
+            conn, root, preference=preference, min_repeat=min_repeat, version=len(MIGRATIONS)
+        )
     except sqlite3.Error as exc:
         raise WorkspaceError(f"{root}: {exc}") from exc
     finally:
@@ -159,19 +151,6 @@ def render(report: dict[str, Any], console: Console) -> None:
     )
 
 
-def _table(console: Console, title: str, headers: list[str], rows: list[list[Any]]) -> None:
-    table = Table(*headers, title=f"{title} ({len(rows)})", title_justify="left")
-    for row in rows:
-        table.add_row(*(_cell(value) for value in row))
-    console.print(table)
-
-
-def _cell(value: Any) -> str:
-    if value is None:
-        return "-"
-    return escape(str(value))
-
-
 def _report(
     conn: sqlite3.Connection,
     root: Path,
@@ -194,7 +173,7 @@ def _report(
     outcomes_by_item: dict[int, dict[str, sqlite3.Row]] = defaultdict(dict)
     for row in conn.execute(
         "SELECT subject_key, stage, outcome, reason_code, diagnostics, extracted_text_id"
-        " FROM current_outcomes WHERE stage = 'parse' OR stage LIKE 'parse.%'"
+        " FROM current_outcomes WHERE stage = 'parse' OR stage LIKE 'parse.%' ORDER BY stage"
     ):
         key = row["subject_key"]
         if not key.startswith("item:"):
@@ -223,7 +202,6 @@ def _report(
         item.pop("_selected", None)
         item.pop("error", None)
 
-    locator_parents = _locator_parents(items)
     repeated_lines = _repeated_lines(selected, min_repeat=min_repeat)
     identical = _identical(selected)
     table_signatures = _table_signatures(selected)
@@ -243,6 +221,7 @@ def _report(
             continue
         table_signatures.extend(sigs)
     table_signatures = _merge_table_signatures(table_signatures)
+    locator_parents = _locator_parents(items)
 
     pages = _pages(items_rows, items, text_by_version, outcomes_by_item)
 
@@ -474,16 +453,13 @@ def _repeated_lines(selected: list[dict[str, Any]], *, min_repeat: int) -> list[
         if not qualify:
             continue
         any_pages = any(f["has_pages"] for f in files)
-        distinct_pages = set()
-        if any_pages:
-            for f in files:
-                if f["pages"]:
-                    distinct_pages.update(f["pages"])
         out.append(
             {
                 "line": line,
                 "occurrences": sum(f["count"] for f in files),
-                "pages": len(distinct_pages) if any_pages else None,
+                "pages": sum(f["page_count"] for f in files if f["has_pages"])
+                if any_pages
+                else None,
                 "files": len(files),
                 "locators": [
                     {
@@ -641,6 +617,8 @@ def _pages(
 ) -> list[dict[str, Any]]:
     pages: list[dict[str, Any]] = []
     for r, item in zip(items_rows, items, strict=True):
+        if item["status"] == "error":
+            continue
         outcomes = outcomes_by_item.get(r["item_id"], {})
         ocr_outcome = outcomes.get("parse.ocr")
         by_parser = text_by_version.get(r["item_version_id"], {})
@@ -650,8 +628,8 @@ def _pages(
         page_stale = False
         if "ocr" in by_parser:
             page_row = by_parser["ocr"]
-            # stale relative to preference selection when selected is not ocr
-            if item.get("parser") != "ocr":
+            # stale if the ocr row itself is stale, or relative to preference selection
+            if page_row["stale"] or item.get("parser") != "ocr":
                 page_stale = True
         elif item["status"] == "summarized" and item["parser"] in by_parser:
             page_row = by_parser[item["parser"]]
@@ -696,12 +674,14 @@ def _pages(
                 pages.append(entry)
             continue
 
-        # No text row: quarantined with unreadable_pages diagnostics
-        if item["status"] == "error":
-            continue
-        for stage, out in outcomes.items():
-            if not stage.startswith("parse."):
-                continue
+        # No text row: quarantined with unreadable_pages diagnostics (prefer parse.ocr).
+        seen_pages: set[int | str] = set()
+        diag_stages = sorted(
+            (s for s in outcomes if s.startswith("parse.")),
+            key=lambda s: (0 if s == "parse.ocr" else 1, s),
+        )
+        for stage in diag_stages:
+            out = outcomes[stage]
             try:
                 diags = json.loads(out["diagnostics"] or "[]")
             except json.JSONDecodeError:
@@ -712,11 +692,23 @@ def _pages(
                 detail = d.get("detail") or {}
                 reasons_map = detail.get("reasons") or {}
                 for page_s, reason_list in sorted(
-                    reasons_map.items(), key=lambda kv: int(kv[0]) if str(kv[0]).isdigit() else 0
+                    reasons_map.items(),
+                    key=lambda kv: (
+                        0 if str(kv[0]).isascii() and str(kv[0]).isdigit() else 1,
+                        int(kv[0]) if str(kv[0]).isascii() and str(kv[0]).isdigit() else str(kv[0]),
+                    ),
                 ):
+                    page_num: int | str = (
+                        int(page_s)
+                        if str(page_s).isascii() and str(page_s).isdigit()
+                        else str(page_s)
+                    )
+                    if page_num in seen_pages:
+                        continue
+                    seen_pages.add(page_num)
                     entry = {
                         "locator": r["locator"],
-                        "page": int(page_s) if str(page_s).isdigit() else page_s,
+                        "page": page_num,
                         "status": "unreadable",
                         "reasons": list(reason_list),
                         "flags": [],
@@ -731,5 +723,11 @@ def _pages(
                         ),
                     }
                     pages.append(entry)
-    pages.sort(key=lambda p: (p["locator"], p["page"] if p["page"] is not None else -1))
+    pages.sort(
+        key=lambda p: (
+            p["locator"],
+            0 if isinstance(p["page"], int) else 1,
+            p["page"] if p["page"] is not None else -1,
+        )
+    )
     return pages

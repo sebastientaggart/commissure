@@ -22,6 +22,8 @@ import json
 import sqlite3
 from typing import TYPE_CHECKING, Any
 
+from commissure.runner import _chain
+
 if TYPE_CHECKING:
     from commissure.recipes import Recipe
 
@@ -86,30 +88,36 @@ def stage_staleness(
     `code`, what changed since the runs that made them. `records_only` counts only
     outcomes with a record (what a sample draws from), not quarantines and skips."""
     rows = conn.execute(
-        "SELECT co.outcome_id, co.run_id, co.stage_fp, co.version_stale, co.code_stale,"
-        " co.params_stale, co.input_stale, r.stage_manifest"
+        "SELECT co.run_id, co.stage_fp, co.version_stale, co.code_stale,"
+        " co.params_stale, co.input_stale, count(*) AS n, r.stage_manifest"
         " FROM current_outcomes co LEFT JOIN runs r ON r.id = co.run_id WHERE co.stage = ?"
-        + (" AND co.record_id IS NOT NULL" if records_only else ""),
+        + (" AND co.record_id IS NOT NULL" if records_only else "")
+        + " GROUP BY co.run_id, co.stage_fp, co.version_stale, co.code_stale,"
+        " co.params_stale, co.input_stale",
         (stage,),
     ).fetchall()
     by_cause = dict.fromkeys(CAUSES, 0)
+    total = 0
     stale = 0
     manifests: dict[str | None, list[int]] = {}
     for row in rows:
+        cnt = row["n"]
+        total += cnt
         causes = _causes(row, current_fp)
-        stale += bool(causes)
+        if causes:
+            stale += cnt
         for c in causes:
-            by_cause[c] += 1
+            by_cause[c] += cnt
         if "code" in causes:
             manifests.setdefault(row["stage_manifest"], []).append(row["run_id"])
     change: dict[str, Any] | None = None
-    unrecorded = sorted({r for r in manifests.pop(None, [])})
+    unrecorded = sorted(set(manifests.pop(None, [])))
     for raw in manifests:
         diff = manifest_diff(json.loads(raw), current_manifest)
         if diff is None:
             continue
         if change is None:
-            change = {k: v for k, v in diff.items()}
+            change = dict(diff)
             continue
         for k in ("declaration", "inline"):
             change[k] = change[k] or diff[k]
@@ -117,7 +125,7 @@ def stage_staleness(
             change[k] = sorted(set(change[k]) | set(diff[k]))
     return {
         "stage": stage,
-        "n": len(rows),
+        "n": total,
         "stale": stale,
         "by_cause": by_cause,
         "runs": sorted({r["run_id"] for r in rows}),
@@ -166,15 +174,23 @@ def sample_states(
         " EXISTS (SELECT 1 FROM verdicts v WHERE v.instance_id = i.id) AS judged"
         " FROM review_instances i WHERE i.sample_id IS NOT NULL ORDER BY i.id"
     ).fetchall()
-    stages = sorted({i["stage"] for i in instances})
+    by_stage: dict[str, set[str]] = {}
+    for inst in instances:
+        by_stage.setdefault(inst["stage"], set()).add(inst["subject_key"])
     current: dict[tuple[str, str], sqlite3.Row] = {}
-    for stage in stages:
-        for row in conn.execute(
-            "SELECT outcome_id, run_id, stage, subject_key, stage_fp, version_stale,"
-            " code_stale, params_stale, input_stale FROM current_outcomes WHERE stage = ?",
-            (stage,),
-        ):
-            current[(row["stage"], row["subject_key"])] = row
+    for stage, keys in sorted(by_stage.items()):
+        ordered_keys = sorted(keys)
+        # Filter to sampled subjects so checking 30 verdicts does not scan a 250k-item stage.
+        for start in range(0, len(ordered_keys), 500):
+            batch = ordered_keys[start : start + 500]
+            marks = ",".join("?" * len(batch))
+            for row in conn.execute(
+                f"SELECT outcome_id, run_id, stage, subject_key, stage_fp, version_stale,"
+                f" code_stale, params_stale, input_stale FROM current_outcomes"
+                f" WHERE stage = ? AND subject_key IN ({marks})",
+                (stage, *batch),
+            ):
+                current[(row["stage"], row["subject_key"])] = row
     out: dict[int, dict[str, Any]] = {}
     for inst in instances:
         state = out.setdefault(
@@ -222,18 +238,28 @@ def describe_sample_state(state: dict[str, Any] | None) -> str:
 
 
 def superseded_by(conn: sqlite3.Connection, run_id: int) -> list[dict[str, Any]]:
-    """Samples with an instance whose subject's current outcome `run_id` just wrote."""
+    """Samples with an instance whose subject's current outcome `run_id` (or its resumed
+    snapshot chain) just wrote."""
+    if conn.execute("SELECT 1 FROM review_samples LIMIT 1").fetchone() is None:
+        return []
+    chain = _chain(conn, run_id)
+    # Item outcomes become current as each run writes them, so a resumed item run only
+    # newly supersedes the subjects it touched; group/run snapshots flip as a whole when
+    # the finishing run reaches remaining=0, so the entire resumed chain supersedes together.
+    marks = ",".join("?" * len(chain))
     rows = conn.execute(
-        "SELECT s.id AS sample_id, s.check_id, count(DISTINCT i.id) AS superseded,"
-        " (SELECT count(*) FROM review_instances i2 WHERE i2.sample_id = s.id) AS instances,"
-        " (SELECT count(DISTINCT v.instance_id) FROM verdicts v"
-        "  JOIN review_instances i3 ON i3.id = v.instance_id WHERE i3.sample_id = s.id)"
-        "  AS judged"
-        " FROM review_instances i"
-        " JOIN review_samples s ON s.id = i.sample_id"
-        " JOIN current_outcomes co ON co.stage = i.stage AND co.subject_key = i.subject_key"
-        " WHERE co.run_id = ? AND co.outcome_id != i.outcome_id"
-        " GROUP BY s.id ORDER BY s.id",
-        (run_id,),
+        f"SELECT s.id AS sample_id, s.check_id, count(DISTINCT i.id) AS superseded,"
+        f" (SELECT count(*) FROM review_instances i2 WHERE i2.sample_id = s.id) AS instances,"
+        f" (SELECT count(DISTINCT v.instance_id) FROM verdicts v"
+        f"  JOIN review_instances i3 ON i3.id = v.instance_id WHERE i3.sample_id = s.id)"
+        f"  AS judged"
+        f" FROM review_instances i"
+        f" JOIN review_samples s ON s.id = i.sample_id"
+        f" JOIN current_outcomes co ON co.stage = i.stage AND co.subject_key = i.subject_key"
+        f" WHERE ((co.subject_kind = 'item' AND co.run_id = ?)"
+        f"        OR (co.subject_kind IN ('group', 'run') AND co.run_id IN ({marks})))"
+        f"   AND co.outcome_id != i.outcome_id"
+        f" GROUP BY s.id ORDER BY s.id",
+        (run_id, *chain),
     ).fetchall()
     return [dict(r) for r in rows]

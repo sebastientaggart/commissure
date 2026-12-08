@@ -80,8 +80,29 @@ def _worker_main(conn: Connection) -> None:
             conn.close()
 
 
+def _kill_group(slot: _WorkerSlot) -> None:
+    """SIGKILL the worker's process group: the worker and any `tesseract` it started.
+
+    Only while the worker's pid is still its own: it is running, or it died a moment ago in
+    the item being waited on. Once a dead worker is reaped the system can give its pid to
+    another process, and a worker leads a group named by its pid, so a stale number here
+    could kill another worker mid-parse or a process this run never started.
+    """
+    pid = slot.proc.pid
+    if pid is None:
+        return
+    if hasattr(os, "killpg"):
+        try:
+            os.killpg(pid, signal.SIGKILL)
+            return
+        except OSError:  # no such group yet (the worker sets it as it starts), or not ours
+            pass
+    with contextlib.suppress(OSError, ValueError):
+        slot.proc.kill()  # the worker alone; a no-op once it has been reaped
+
+
 def _terminate_slot(slot: _WorkerSlot, *, graceful: bool = False) -> None:
-    """Close pipe and reap worker process group (including any grandchild `tesseract`)."""
+    """Close the pipe, stop the worker and its process group if it still runs, and reap it."""
     with slot._term_lock:
         if slot._terminated:
             return
@@ -90,21 +111,13 @@ def _terminate_slot(slot: _WorkerSlot, *, graceful: bool = False) -> None:
             slot.conn.close()
 
         with contextlib.suppress(OSError, ValueError):
-            pid = slot.proc.pid
-            if pid is not None and slot.proc.is_alive():
-                if graceful:
+            if slot.proc.pid is not None:
+                if graceful and slot.proc.is_alive():
                     slot.proc.join(timeout=0.15)
+                # `is_alive` reaps a worker that has died, so a dead one is never signalled:
+                # see `_kill_group`. One that died mid-parse is handled in `parse_item`.
                 if slot.proc.is_alive():
-                    if hasattr(os, "killpg"):
-                        try:
-                            os.killpg(pid, signal.SIGKILL)
-                        except (ProcessLookupError, PermissionError, OSError):
-                            with contextlib.suppress(OSError):
-                                slot.proc.kill()
-                    else:  # pragma: no cover - Windows fallback
-                        with contextlib.suppress(OSError):
-                            slot.proc.kill()
-            if pid is not None:
+                    _kill_group(slot)
                 slot.proc.join(timeout=1.0)
                 if not slot.proc.is_alive():
                     slot.proc.close()
@@ -134,7 +147,14 @@ class ParseProcessPool:
             name="commissure-parse-worker",
             daemon=False,
         )
-        proc.start()
+        try:
+            proc.start()
+        except BaseException:
+            with contextlib.suppress(OSError):
+                parent_conn.close()
+            with contextlib.suppress(OSError):
+                child_conn.close()
+            raise
         # Close our copy of `child_conn` immediately so child exit delivers instant EOF.
         child_conn.close()
         return _WorkerSlot(proc=proc, conn=parent_conn)
@@ -173,25 +193,29 @@ class ParseProcessPool:
             return slot
 
         spawned: _WorkerSlot | None = None
+        decremented = False
         try:
             spawned = self._spawn_slot()
             with self._cond:
                 self._spawning -= 1
+                decremented = True
                 if self._closed or (cancel_event is not None and cancel_event.is_set()):
                     self._cond.notify_all()
                     raise RunCancelled("parse cancelled")
                 self._active.add(spawned)
                 return spawned
         except BaseException:
-            if spawned is not None:
-                _terminate_slot(spawned)
-            else:
+            if not decremented:
                 with self._cond:
                     self._spawning -= 1
                     self._cond.notify_all()
+            if spawned is not None:
+                _terminate_slot(spawned)
             raise
 
-    def _release_slot(self, slot: _WorkerSlot, *, recycle: bool = False) -> None:
+    def _release_slot(
+        self, slot: _WorkerSlot, *, recycle: bool = False, graceful: bool = True
+    ) -> None:
         kill_now = False
         with self._cond:
             self._active.discard(slot)
@@ -201,7 +225,7 @@ class ParseProcessPool:
                 self._idle.append(slot)
             self._cond.notify_all()
         if kill_now:
-            _terminate_slot(slot, graceful=not self._closed)
+            _terminate_slot(slot, graceful=graceful and not self._closed)
 
     def parse_item(
         self,
@@ -222,13 +246,13 @@ class ParseProcessPool:
             slot.conn.send((parser_name, str(blob_path), self.limits, _test_sleep_s))
             while True:
                 if self._closed or (cancel_event is not None and cancel_event.is_set()):
-                    self._release_slot(slot, recycle=True)
+                    self._release_slot(slot, recycle=True, graceful=False)
                     raise RunCancelled("parse interrupted")
                 now = time.monotonic()
                 remaining = deadline - now
                 if remaining <= 0:
                     elapsed = round(now - t0, 3)
-                    self._release_slot(slot, recycle=True)
+                    self._release_slot(slot, recycle=True, graceful=False)
                     return RecordEnvelope.quarantined(
                         "parse_timeout",
                         Diagnostic(
@@ -246,11 +270,14 @@ class ParseProcessPool:
         except RunCancelled:
             raise
         except (EOFError, BrokenPipeError, OSError) as exc:
+            # The worker is gone mid-parse, and a `tesseract` it started may not be. Signal
+            # its group before anything below reaps it, while the pid is still the worker's.
+            _kill_group(slot)
             if self._closed or (cancel_event is not None and cancel_event.is_set()):
-                self._release_slot(slot, recycle=True)
+                self._release_slot(slot, recycle=True, graceful=False)
                 raise RunCancelled("parse interrupted") from None
             exit_code = slot.proc.exitcode
-            self._release_slot(slot, recycle=True)
+            self._release_slot(slot, recycle=True, graceful=False)
             detail_msg = (
                 f"parse worker exited unexpectedly (exitcode={exit_code})"
                 if exit_code is not None
@@ -261,7 +288,7 @@ class ParseProcessPool:
                 Diagnostic(code="parse_error", message=detail_msg),
             )
         except BaseException:
-            self._release_slot(slot, recycle=True)
+            self._release_slot(slot, recycle=True, graceful=False)
             raise
 
         slot.tasks_completed += 1

@@ -76,11 +76,11 @@ class Stage:
     allow_nothing_attempted: bool = False
     fail_if_all_quarantined: bool = True
     gate: Callable[[dict[str, int]], list[str]] | None = None  # failures; empty passes
-    # Review questions over this stage's payload fields. Not in `stage_fingerprint`:
+    # Review questions over this stage's payload fields. Not in the stage fingerprint:
     # asking a question about a result does not change the result.
     checks: tuple[Check, ...] = ()
     # When True, the plan-time review snapshot enters this stage's input fingerprint and
-    # `ctx.review_report()` returns it. Default False is omitted from `stage_fingerprint`
+    # `ctx.review_report()` returns it. Default False is omitted from the stage fingerprint
     # so existing outputs stay current.
     reads_review: bool = False
 
@@ -331,26 +331,22 @@ def _stage_inputs(folder: Path, stage: Stage) -> tuple[dict[str, Any], list[Path
     return declaration, files
 
 
-def stage_fingerprint(folder: Path, stage: Stage) -> str:
+def _fp_and_manifest(folder: Path, stage: Stage) -> tuple[str, dict[str, Any]]:
+    """The stage's fingerprint, and what it covered part by part, so a later fingerprint
+    that differs can say which part changed: a hash of the declaration (without code defined
+    in `recipe.py`), of that inline code, and of each file by its recipe-relative path.
+
+    Hashes are of bytes, as the fingerprint is: a comment, an import order, or a format
+    change counts. The manifest is recorded on every recipe run (`runs.stage_manifest`); a
+    label, never a cache key, like the fingerprint itself.
+    """
     declaration, files = _stage_inputs(folder, stage)
     h = hashlib.sha256(canonical(declaration).encode())
     h.update(_hash_files(files, folder).encode())
-    return h.hexdigest()[:16]
-
-
-def stage_manifest(folder: Path, stage: Stage) -> dict[str, Any]:
-    """What `stage_fingerprint` covered, part by part, so a later fingerprint that differs
-    can say which part changed: a hash of the declaration (without code defined in
-    `recipe.py`), of that inline code, and of each file by its recipe-relative path.
-
-    Hashes are of bytes, as the fingerprint is: a comment, an import order, or a format
-    change counts. Recorded on every recipe run (`runs.stage_manifest`); a label, never a
-    cache key, like the fingerprint itself.
-    """
-    declaration, files = _stage_inputs(folder, stage)
+    fp = h.hexdigest()[:16]
     inline = declaration.pop("inline", None)
     root = folder.resolve()
-    return {
+    manifest = {
         "declaration": _fp(declaration)[:16],
         "inline": _fp(inline)[:16] if inline else None,
         "files": {
@@ -360,6 +356,7 @@ def stage_manifest(folder: Path, stage: Stage) -> dict[str, Any]:
             for p in files
         },
     }
+    return fp, manifest
 
 
 def _check(stages: list[Any], folder: Path) -> dict[str, Stage]:
@@ -498,15 +495,16 @@ def load_recipe(path: Path) -> Recipe:
         stages = _check(getattr(module, "STAGES", None), folder)
         interface = _check_interface(getattr(module, "INTERFACE", None), folder)
         limits = _check_limits(getattr(module, "LIMITS", None))
+        stage_meta = {n: _fp_and_manifest(folder, s) for n, s in stages.items()}
         return Recipe(
             name=folder.name,
             path=folder,
             stages=stages,
             fingerprint=recipe_fingerprint(folder),
-            stage_fps={n: stage_fingerprint(folder, s) for n, s in stages.items()},
+            stage_fps={n: fp for n, (fp, _) in stage_meta.items()},
             interface=interface,
             limits=limits,
-            stage_manifests={n: stage_manifest(folder, s) for n, s in stages.items()},
+            stage_manifests={n: mf for n, (_, mf) in stage_meta.items()},
         )
 
 
@@ -566,6 +564,18 @@ def _fp(value: Any) -> str:
     return hashlib.sha256(canonical(value).encode()).hexdigest()
 
 
+# One item's text row for one parser, with the parse outcome that wrote it. The subquery
+# names `item_version_id` (an outcome and the text it stored share one) so it reads the
+# `outcomes_version` index: on `extracted_text_id` alone it scans `outcomes` once per item,
+# and planning a text stage grows with the square of the corpus.
+_TEXT_ROW_SQL = (
+    "SELECT ct.*, (SELECT max(o.id) FROM outcomes o"
+    "  WHERE o.item_version_id = ct.item_version_id"
+    "    AND o.extracted_text_id = ct.extracted_text_id) AS parse_outcome_id"
+    " FROM current_text ct WHERE ct.item_version_id = ? AND ct.parser = ?"
+)
+
+
 def _items(
     ws: Workspace,
     recipe: Recipe,
@@ -590,9 +600,15 @@ def _items(
     seen: dict[str, set[str]] = {}
     for need in item_needs:
         full = recipe.stage_name(need)
+        # Select only needed columns so SQLite skips evaluating `input_stale` on every row.
         records[need] = {
             r["subject_key"]: r
-            for r in conn.execute("SELECT * FROM current_records WHERE stage = ?", (full,))
+            for r in conn.execute(
+                "SELECT subject_key, outcome_id, outcome, reason_code, diagnostics,"
+                " payload, payload_hash, fallback, version_stale"
+                " FROM current_records WHERE stage = ?",
+                (full,),
+            )
         }
         seen[need] = {
             r[0]
@@ -611,14 +627,7 @@ def _items(
             found = [
                 row
                 for parser in parsers_for(stage.text, r["locator"])
-                if (
-                    row := conn.execute(
-                        "SELECT ct.*, (SELECT max(o.id) FROM outcomes o"
-                        "  WHERE o.extracted_text_id = ct.extracted_text_id) AS parse_outcome_id"
-                        " FROM current_text ct WHERE ct.item_version_id = ? AND ct.parser = ?",
-                        (r["item_version_id"], parser),
-                    ).fetchone()
-                )
+                if (row := conn.execute(_TEXT_ROW_SQL, (r["item_version_id"], parser)).fetchone())
             ]
             text_row = next((row for row in found if not row["stale"]), found[0] if found else None)
             if not text_row:
@@ -759,7 +768,9 @@ def recipe_plan(
             group_records[need] = {
                 r["subject_key"].removeprefix("group:"): r
                 for r in ws.conn.execute(
-                    "SELECT * FROM current_records WHERE stage = ? AND subject_kind = 'group'"
+                    "SELECT subject_key, outcome_id, outcome, reason_code, diagnostics,"
+                    " payload, payload_hash"
+                    " FROM current_records WHERE stage = ? AND subject_kind = 'group'"
                     " AND NOT fallback",
                     (full_need,),
                 )

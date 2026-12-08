@@ -9,7 +9,7 @@
 {% if not ready %}
 <article class="empty-state">
   <h2>Nothing to review yet</h2>
-  <p>This workspace has no current-schema database. Run a stage once (for example <code>commissure run --step parse</code>), then come back.</p>
+  <p>This workspace has no database yet. Ingest and run a stage once (<code>commissure run --step ingest</code>, then <code>--step parse</code>), then come back.</p>
 </article>
 {% else %}
 

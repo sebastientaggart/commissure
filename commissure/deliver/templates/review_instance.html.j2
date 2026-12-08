@@ -34,6 +34,8 @@
         <p>&hellip;{{ e.context_before }}<mark>{{ e.span_text }}</mark>{{ e.context_after }}&hellip;</p>
         {% elif e.pruned_at %}
         <p class="muted">The extracted text row was pruned ({{ e.pruned_at }}); check the original.</p>
+        {% elif e.page is not none %}
+        <p class="muted">Points at page {{ e.page }}: no exact span. Check that page in the original.</p>
         {% else %}
         <p class="muted">Points at the item as a whole: no exact span. Search the original for it.</p>
         {% endif %}

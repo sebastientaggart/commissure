@@ -5,6 +5,8 @@ import os
 import shutil
 from pathlib import Path
 
+import pytest
+
 from commissure.workspace import hash_file, open_workspace, transaction
 
 ALL = ["alpha.txt", "beta.txt", "nested/delta.csv", "nested/gamma.txt"]
@@ -953,3 +955,36 @@ def test_unmoved_absolute_source_from_older_workspace_is_adopted_not_duplicated(
         {"id": 1, "uri": "intake/batch"}
     ]
     assert _query(sol / "workspace", "SELECT count(*) AS n FROM items")[0]["n"] == 1
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root ignores directory chmod 0o000")
+def test_unreadable_subdir_does_not_tombstone_prior_items(cli, ws_root, tmp_path):
+    src = tmp_path / "src"
+    sub = src / "restricted"
+    sub.mkdir(parents=True)
+    (src / "open.txt").write_text("open\n")
+    (sub / "secret.txt").write_text("secret\n")
+    assert cli.ingest(ws_root, src)[0] == 0
+
+    sub.chmod(0o000)
+    try:
+        code, report = cli.ingest(ws_root, src)
+    finally:
+        sub.chmod(0o755)
+    assert code == 0, report
+    assert report["removed"] == 0
+    assert report["quarantined"] == 1
+    assert {r["locator"] for r in _query(ws_root, "SELECT locator FROM current_items")} == {
+        "open.txt",
+        "restricted/secret.txt",
+    }
+
+
+def test_a_source_folder_inside_the_workspace_is_refused(cli, ws_root, source):
+    assert cli.ingest(ws_root, source)[0] == 0
+    inner = ws_root / "docs"
+    inner.mkdir()
+    (inner / "a.txt").write_text("a\n")
+    res = cli("run", "--step", "ingest", "--workspace", str(ws_root), "--source", str(inner))
+    assert res.exit_code == 2 and "is inside workspace" in res.output
+    assert _query(ws_root, "SELECT count(*) AS n FROM sources")[0]["n"] == 1

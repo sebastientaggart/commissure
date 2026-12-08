@@ -172,7 +172,10 @@ def index(
             raise GraphError(f"entity {name} appears twice in one envelope")
         prov = _provenance(f"entity {name}", spec.item_version_ids, default, allowed)
         attributes = json.dumps(
-            {**spec.attributes, "key": spec.key}, sort_keys=True, separators=(",", ":")
+            {**spec.attributes, "key": spec.key},
+            sort_keys=True,
+            separators=(",", ":"),
+            allow_nan=False,
         )
         ids[name] = conn.execute(
             "INSERT INTO entities (kind, attributes, run_id, outcome_id, created_at)"
@@ -194,13 +197,29 @@ def index(
             )
         return ids[tuple(key)]
 
+    verified_items: set[int] = set()
+
     def item(key: str | None, where: str) -> int | None:
         if key is None:
             return None
         item_id = int(key.removeprefix("item:"))
-        if conn.execute("SELECT 1 FROM items WHERE id = ?", (item_id,)).fetchone() is None:
-            raise GraphError(f"edge {where} {key} names no item in this workspace")
+        if item_id not in verified_items:
+            if conn.execute("SELECT 1 FROM items WHERE id = ?", (item_id,)).fetchone() is None:
+                raise GraphError(f"edge {where} {key} names no item in this workspace")
+            verified_items.add(item_id)
         return item_id
+
+    evidence_ids: dict[str, int] = (
+        dict(
+            conn.execute(
+                "SELECT e.pointer, e.id FROM evidence e"
+                " JOIN outcomes o ON o.record_id = e.record_id WHERE o.id = ?",
+                (outcome_id,),
+            ).fetchall()
+        )
+        if any(spec.backed_by for spec in edges)
+        else {}
+    )
 
     for spec in edges:
         prov = _provenance(f"edge {spec.kind!r}", spec.item_version_ids, default, allowed)
@@ -229,18 +248,14 @@ def index(
         backing = set()
         for ev in spec.backed_by:
             pointer = pointers.get(ev)
-            if pointer is None:
+            ev_id = evidence_ids.get(pointer) if pointer is not None else None
+            if ev_id is None:
                 raise GraphError(
                     f"edge {spec.kind!r} is backed_by evidence the payload does not carry"
                     f" ({ev.kind!r} in item version {ev.item_version_id}); put that Evidence"
                     " in the payload, where core checks it and review samples it"
                 )
-            row = conn.execute(
-                "SELECT e.id FROM evidence e JOIN outcomes o ON o.record_id = e.record_id"
-                " WHERE o.id = ? AND e.pointer = ?",
-                (outcome_id, pointer),
-            ).fetchone()
-            backing.add(row[0])
+            backing.add(ev_id)
         conn.executemany(
             "INSERT INTO edge_evidence (edge_id, evidence_id) VALUES (?, ?)",
             [(edge_id, e) for e in sorted(backing)],

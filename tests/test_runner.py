@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from commissure.recipes import RecipeError, import_closure, load_recipe
+from commissure.recipes import _TEXT_ROW_SQL, RecipeError, import_closure, load_recipe
 from commissure.runner import RunContext
 from commissure.workspace import DB_NAME, MIGRATIONS, connect, open_workspace, transaction, utc_now
 
@@ -1331,3 +1331,12 @@ def test_unhandled_subject_exception_and_all_quarantined_include_subject_and_rea
     assert code_q1 == 1
     assert "bad_schema_row=1" in report_q1["error"]
     assert "invalid " in report_q1["error"]
+
+
+def test_text_lookup_reads_outcomes_through_an_index(ws):
+    """Planning runs this once per item and parser. Without `item_version_id` in the
+    subquery SQLite walks `outcomes` each time, and planning a text stage grows with the
+    square of the corpus."""
+    plan = [r["detail"] for r in ws.conn.execute(f"EXPLAIN QUERY PLAN {_TEXT_ROW_SQL}", (1, "x"))]
+    on_outcomes = [step for step in plan if step.split()[1] == "o"]
+    assert on_outcomes and all(s.startswith("SEARCH") and "INDEX" in s for s in on_outcomes), plan

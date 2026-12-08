@@ -45,10 +45,15 @@ from jinja2 import Environment, FileSystemLoader
 from markupsafe import Markup, escape
 
 from commissure import review
-from commissure.inspect import open_readonly
 from commissure.parse.html import SIBLING_CLOSES, decode_html
 from commissure.staleness import describe_sample_state
-from commissure.workspace import BLOBS_DIR, DB_NAME, MIGRATIONS, BlobStore, WorkspaceError
+from commissure.workspace import (
+    BLOBS_DIR,
+    DB_NAME,
+    BlobStore,
+    WorkspaceError,
+    open_readonly_workspace,
+)
 
 if TYPE_CHECKING:
     from commissure.serve import HttpResponse, InterfaceApp
@@ -287,7 +292,7 @@ class _HtmlSanitizer(HTMLParser):
             attr_map = dict(attrs)
             for name in ("colspan", "rowspan"):
                 raw_val = (attr_map.get(name) or "").strip()
-                if raw_val.isdigit():
+                if raw_val.isascii() and raw_val.isdigit():
                     span = int(raw_val)
                     if 2 <= span <= _HTML_MAX_SPAN:
                         attr_str += f' {name}="{span}"'
@@ -469,15 +474,15 @@ class ReviewPages:
     # --- plumbing ---------------------------------------------------------------------
 
     def _read(self) -> sqlite3.Connection | None:
-        """A read-only connection, or `None` when there is no current-schema workspace yet."""
-        db_path = self.root / DB_NAME
-        if not db_path.is_file():
+        """A read-only connection, or `None` when the workspace has no database yet.
+
+        A database this code cannot use (another schema version, unreadable) raises
+        `WorkspaceError` with the reason and the way forward, as it does for every other
+        reader. It may hold verdicts, and "nothing to review yet" would say they are gone.
+        """
+        if not (self.root / DB_NAME).is_file():
             return None
-        conn = open_readonly(db_path)
-        if conn.execute("PRAGMA user_version").fetchone()[0] != len(MIGRATIONS):
-            conn.close()
-            return None
-        return conn
+        return open_readonly_workspace(self.root, "review")
 
     def _page(self, template: str, context: dict[str, Any], headers: Mapping[str, str]):
         recipe = self.app._load_current_recipe()
@@ -750,7 +755,14 @@ class ReviewPages:
             return self.app._text_error(404, "the stored bytes for this item are missing")
         name = PurePosixPath(locator).name
         ext = PurePosixPath(name).suffix.lower()
-        ascii_name = name.encode("ascii", "replace").decode().replace('"', "_")
+        ascii_name = (
+            name.encode("ascii", "replace")
+            .decode()
+            .replace('"', "_")
+            .replace("\\", "_")
+            .replace("\r", "_")
+            .replace("\n", "_")
+        )
         disposition = "inline" if ext in INLINE_TYPES else "attachment"
         headers = {
             **ORIGINAL_HEADERS,

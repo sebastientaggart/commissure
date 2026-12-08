@@ -12,6 +12,7 @@ from __future__ import annotations
 import codecs
 import csv
 import datetime as dt
+import math
 from collections import Counter
 from pathlib import Path
 from typing import Any
@@ -19,6 +20,7 @@ from typing import Any
 from openpyxl import load_workbook
 from openpyxl.cell.read_only import EMPTY_CELL
 from openpyxl.utils import get_column_letter
+from openpyxl.worksheet.formula import ArrayFormula, DataTableFormula
 
 from commissure.limits import (
     DEFAULT_LIMITS,
@@ -35,9 +37,17 @@ DELIMITERS = (",", ";", "\t", "|")
 
 
 def _json_value(value: Any) -> Any:
+    if value is None or isinstance(value, bool | int):
+        return value
+    if isinstance(value, float):
+        return value if math.isfinite(value) else str(value)
     if isinstance(value, dt.datetime | dt.date | dt.time):
         return value.isoformat()
-    return value
+    if isinstance(value, ArrayFormula | DataTableFormula):
+        return getattr(value, "text", None) or f"<{type(value).__name__}>"
+    if isinstance(value, bytes | bytearray | memoryview):
+        return bytes(value).decode("utf-8", errors="replace")
+    return value if type(value) is str else str(value)
 
 
 def _schema_from_nonempty(
@@ -241,6 +251,13 @@ def probe_csv(path: Path, sample_rows: int, *, limits: Limits = DEFAULT_LIMITS) 
         f.seek(0)
         for idx, r in enumerate(csv.reader(f, delimiter=delimiter)):
             total_rows += 1
+            if total_rows > limits.max_table_rows:
+                raise LimitExceeded(
+                    "too_many_rows",
+                    f"CSV exceeds max_table_rows ({limits.max_table_rows})",
+                    actual=total_rows,
+                    limit=limits.max_table_rows,
+                )
             row_lengths.append(len(r))
             total_cells += len(r)
             if total_cells > limits.max_table_cells:
@@ -253,13 +270,6 @@ def probe_csv(path: Path, sample_rows: int, *, limits: Limits = DEFAULT_LIMITS) 
             typed = [_csv_cell(v) for v in r]
             if any(k != "empty" for k, _ in typed):
                 nonempty.append((idx, typed))
-                if len(nonempty) > limits.max_table_rows:
-                    raise LimitExceeded(
-                        "too_many_rows",
-                        f"CSV exceeds max_table_rows ({limits.max_table_rows})",
-                        actual=len(nonempty),
-                        limit=limits.max_table_rows,
-                    )
     schema = _schema_from_nonempty(total_rows, nonempty, sample_rows)
     header_len = row_lengths[schema["header_row"] - 1] if schema["header_row"] else 0
     ragged = [

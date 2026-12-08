@@ -128,6 +128,13 @@ def find(value: Any, pointer: str = "") -> Iterator[tuple[str, Evidence]]:
     elif isinstance(value, list | tuple):
         for index, entry in enumerate(value):
             yield from find(entry, f"{pointer}/{index}")
+    elif isinstance(value, set | frozenset):
+        for entry in value:
+            if any(True for _ in find(entry)):
+                raise EvidenceError(
+                    f"evidence under {pointer or '/'} is inside a set; use a list or tuple so"
+                    " JSON Pointer positions are deterministic"
+                )
     elif isinstance(value, Mapping):
         for key, entry in value.items():
             yield from find(entry, f"{pointer}/{_escape(str(key))}")
@@ -176,11 +183,13 @@ def resolve(payload: BaseModel, subject_input: Item | Group) -> tuple[dict, list
     found = list(find(payload))
     if not found:
         return document, []
-    members = {i.item_version_id: i for i in _members(subject_input)}
-    upstream = consumed_evidence(subject_input)
+    members: dict[int, Item] | None = None
+    upstream: set[Evidence] | None = None
     rows = []
     for pointer, ev in found:
         if ev.via_ocr is not None:
+            if upstream is None:
+                upstream = consumed_evidence(subject_input)
             if ev not in upstream:
                 raise EvidenceError(
                     f"evidence at {pointer} carries resolved fields (locator, via_ocr,"
@@ -189,6 +198,8 @@ def resolve(payload: BaseModel, subject_input: Item | Group) -> tuple[dict, list
                 )
             resolved, copied = ev, True
         else:
+            if members is None:
+                members = {i.item_version_id: i for i in _members(subject_input)}
             resolved, copied = _check(pointer, ev, members), False
             _set(document, pointer, resolved.model_dump(mode="json"))
         rows.append({"pointer": pointer, "copied": copied, **resolved.model_dump()})
@@ -240,6 +251,10 @@ def _check(pointer: str, ev: Evidence, members: Mapping[int, Item]) -> Evidence:
         via_ocr, confidence = _ocr(touched)
         page = start_at.page if start_at is not None else None
     elif ev.page is not None:
+        if item.text is None or ev.extracted_text_id is None:
+            raise EvidenceError(
+                f"evidence at {pointer} names page {ev.page} without text the stage was given"
+            )
         if ev.page not in _pages(item.structure):
             raise EvidenceError(
                 f"evidence at {pointer} names page {ev.page}, not in {item.locator}"

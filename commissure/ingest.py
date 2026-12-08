@@ -94,11 +94,20 @@ def _is_ignored(locator: str, name: str, patterns: Sequence[str]) -> bool:
     return any(fnmatch.fnmatchcase(name, p) or fnmatch.fnmatchcase(locator, p) for p in patterns)
 
 
+def _os_error_code(exc: OSError) -> str:
+    if isinstance(exc, FileNotFoundError):
+        return "vanished"
+    if isinstance(exc, PermissionError):
+        return "permission_denied"
+    return "read_error"
+
+
 def walk_folder(
     folder: Path,
     ignore: Sequence[str] = DEFAULT_IGNORE,
     *,
     max_files: int | None = None,
+    failed_dirs: list[str] | None = None,
 ) -> tuple[list[tuple[str, Path, int]], list[tuple[str, str, str]], int]:
     """Walk `folder` in stable order.
 
@@ -110,28 +119,33 @@ def walk_folder(
     files: list[tuple[str, Path, int]] = []
     errors: list[tuple[str, str, str]] = []
     ignored = 0
-    for dirpath, dirnames, filenames in os.walk(folder, followlinks=False):
+
+    def _on_walk_error(exc: OSError) -> None:
+        raw_path = Path(exc.filename) if exc.filename else folder
+        try:
+            rel = raw_path.relative_to(folder).as_posix()
+        except ValueError:
+            rel = raw_path.name or "."
+        if rel == ".":
+            raise exc
+        if _is_ignored(rel, raw_path.name, ignore):
+            return
+        errors.append((rel, _os_error_code(exc), f"{type(exc).__name__}: {exc}"))
+        if failed_dirs is not None:
+            failed_dirs.append(rel)
+
+    for dirpath, dirnames, filenames in os.walk(folder, followlinks=False, onerror=_on_walk_error):
         dirnames.sort()
         for name in sorted(filenames):
             path = Path(dirpath) / name
             locator = path.relative_to(folder).as_posix()
             try:
                 st = os.lstat(path)
-            except FileNotFoundError as exc:
-                if _is_ignored(locator, name, ignore):
-                    ignored += 1
-                else:
-                    errors.append((locator, "vanished", f"{type(exc).__name__}: {exc}"))
-            except PermissionError as exc:
-                if _is_ignored(locator, name, ignore):
-                    ignored += 1
-                else:
-                    errors.append((locator, "permission_denied", f"{type(exc).__name__}: {exc}"))
             except OSError as exc:
                 if _is_ignored(locator, name, ignore):
                     ignored += 1
                 else:
-                    errors.append((locator, "read_error", f"{type(exc).__name__}: {exc}"))
+                    errors.append((locator, _os_error_code(exc), f"{type(exc).__name__}: {exc}"))
             else:
                 if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
                     continue
@@ -177,8 +191,11 @@ def check_folder_source(folder: Path, ws_root: Path) -> Path:
     folder = folder.resolve()
     if not folder.is_dir():
         raise ValueError(f"source folder {folder} does not exist or is not a directory")
-    if ws_root.resolve().is_relative_to(folder):
-        raise ValueError(f"workspace {ws_root.resolve()} is inside source folder {folder}")
+    resolved_ws = ws_root.resolve()
+    if resolved_ws.is_relative_to(folder):
+        raise ValueError(f"workspace {resolved_ws} is inside source folder {folder}")
+    if folder.is_relative_to(resolved_ws):
+        raise ValueError(f"source folder {folder} is inside workspace {resolved_ws}")
     return folder
 
 
@@ -364,9 +381,16 @@ def relocate_sources(
         raise ValueError(f"no folder source in {ws.root} is at or under {old}")
 
     relocated: list[dict[str, Any]] = []
+    seen_targets: dict[str, int] = {}
     for row, rel in matched:
         target_folder = check_folder_source(new_resolved / rel, ws.root)
         new_uri = format_folder_uri(target_folder, ws.root)
+        if new_uri in seen_targets:
+            raise ValueError(
+                f"relocating source #{row['id']} ({row['uri']} -> {new_uri}) collides with"
+                f" source #{seen_targets[new_uri]} in the same relocate operation"
+            )
+        seen_targets[new_uri] = row["id"]
         for other in rows:
             if other["id"] == row["id"]:
                 continue
@@ -549,7 +573,10 @@ def _ingest(
     cancel_event: threading.Event | None = None,
 ) -> None:
     conn = ws.conn
-    files, stat_errors, ignored = walk_folder(folder, ignore, max_files=limits.max_source_files)
+    failed_dirs: list[str] = []
+    files, stat_errors, ignored = walk_folder(
+        folder, ignore, max_files=limits.max_source_files, failed_dirs=failed_dirs
+    )
     ingestable_bytes = sum(sz for _, _, sz in files if sz <= limits.max_file_bytes)
     if ingestable_bytes > limits.max_source_bytes:
         raise LimitExceeded(
@@ -575,12 +602,8 @@ def _ingest(
             continue
         try:
             digest = hash_file(path)
-        except FileNotFoundError as exc:
-            quarantined[locator] = ("vanished", f"{type(exc).__name__}: {exc}", None)
-        except PermissionError as exc:
-            quarantined[locator] = ("permission_denied", f"{type(exc).__name__}: {exc}", None)
         except OSError as exc:
-            quarantined[locator] = ("read_error", f"{type(exc).__name__}: {exc}", None)
+            quarantined[locator] = (_os_error_code(exc), f"{type(exc).__name__}: {exc}", None)
         else:
             found[locator] = Discovered(path, digest, size_bytes)
 
@@ -608,10 +631,18 @@ def _ingest(
             changed.append(locator)
         else:
             unchanged.append(locator)
+
+    # Never tombstone prior items under an unreadable directory; they could not be checked.
+    def _under_failed_dir(loc: str) -> bool:
+        return any(loc == d or loc.startswith(d + "/") for d in failed_dirs)
+
     removed = [
         loc
         for loc, cur in current.items()
-        if not cur["tombstone"] and loc not in found and loc not in quarantined
+        if not cur["tombstone"]
+        and loc not in found
+        and loc not in quarantined
+        and not _under_failed_dir(loc)
     ]
 
     # Blobs first, outside the transaction: content-addressed copies are harmless if a
@@ -644,18 +675,7 @@ def _ingest(
             d = found[locator]
             cur = current.get(locator)
             if cur is None:
-                existing = conn.execute(
-                    "SELECT id FROM items WHERE source_id = ? AND locator = ?",
-                    (source_id, locator),
-                ).fetchone()
-                item_id = (
-                    existing["id"]
-                    if existing is not None
-                    else conn.execute(
-                        "INSERT INTO items (source_id, locator) VALUES (?, ?)",
-                        (source_id, locator),
-                    ).lastrowid
-                )
+                item_id = _get_or_create_item(conn, source_id, locator)
                 predecessor = None
             else:
                 item_id, predecessor = cur["item_id"], cur["version_id"]
@@ -687,6 +707,18 @@ def _ingest(
         )  # fmt: skip
 
 
+def _get_or_create_item(conn: sqlite3.Connection, source_id: int, locator: str) -> int:
+    existing = conn.execute(
+        "SELECT id FROM items WHERE source_id = ? AND locator = ?",
+        (source_id, locator),
+    ).fetchone()
+    if existing is not None:
+        return existing["id"]
+    return conn.execute(
+        "INSERT INTO items (source_id, locator) VALUES (?, ?)", (source_id, locator)
+    ).lastrowid
+
+
 def _record_quarantined(
     conn: sqlite3.Connection,
     source_id: int,
@@ -697,21 +729,9 @@ def _record_quarantined(
 ) -> None:
     for locator, (reason_code, message, detail) in sorted(quarantined.items()):
         cur = current.get(locator)
-        if cur is not None:
-            item_id = cur["item_id"]
-        else:
-            existing = conn.execute(
-                "SELECT id FROM items WHERE source_id = ? AND locator = ?",
-                (source_id, locator),
-            ).fetchone()
-            item_id = (
-                existing["id"]
-                if existing is not None
-                else conn.execute(
-                    "INSERT INTO items (source_id, locator) VALUES (?, ?)",
-                    (source_id, locator),
-                ).lastrowid
-            )
+        item_id = (
+            cur["item_id"] if cur is not None else _get_or_create_item(conn, source_id, locator)
+        )
         entry: dict[str, Any] = {"code": reason_code, "message": message}
         if detail:
             entry["detail"] = detail

@@ -50,7 +50,7 @@ from commissure.ingest import (
     relocate_sources,
     retire_source,
 )
-from commissure.inspect import _resolve_subject_keys, inspect_workspaces, open_readonly
+from commissure.inspect import _resolve_subject_keys, inspect_workspaces
 from commissure.inspect import render as render_inspect
 from commissure.limits import LimitExceeded, resolve_limits
 from commissure.llm import validate_stage_llm
@@ -77,13 +77,12 @@ from commissure.staleness import superseded_by
 from commissure.tools import licenses
 from commissure.workspace import (
     DB_NAME,
-    MIGRATIONS,
     WorkspaceError,
     WorkspaceLocked,
     lock,
+    open_readonly_workspace,
     open_workspace,
     prune_workspace,
-    schema_mismatch,
 )
 
 EXIT_OK, EXIT_FAILED, EXIT_USAGE, EXIT_LOCKED = 0, 1, 2, 3
@@ -252,12 +251,13 @@ def inspect(
     """
     roots = _inspect_roots(workspace)
     loaded = None
+    explicit_ws = bool(workspace) or bool(os.environ.get("COMMISSURE_WORKSPACE"))
     if recipe is not None:
         try:
             loaded = load_recipe(recipe)
         except RecipeError as exc:
             _fail_usage(str(exc))
-    elif (Path.cwd() / "recipe" / "recipe.py").is_file():
+    elif not explicit_ws and (Path.cwd() / "recipe" / "recipe.py").is_file():
         try:
             loaded = load_recipe(Path.cwd() / "recipe")
         except RecipeError as exc:
@@ -310,20 +310,12 @@ def search_cmd(
         _fail_usage("pass at most one of --phrase and --raw")
     use_phrase = not raw
     root = _search_root(workspace)
-    db_path = root / DB_NAME
-    if not root.is_dir():
-        _fail_usage(f"workspace path {root} is not a directory")
-    if not db_path.is_file():
-        _fail_usage(f"{root} has no {DB_NAME}")
     conn: sqlite3.Connection | None = None
     try:
         try:
-            conn = open_readonly(db_path)
+            conn = open_readonly_workspace(root, "search")
         except WorkspaceError as exc:
             _fail_usage(str(exc))
-        version = conn.execute("PRAGMA user_version").fetchone()[0]
-        if version != len(MIGRATIONS):
-            _fail_usage(schema_mismatch(root, version, "search"))
         hits = search(conn, query, parser=parser, limit=limit, phrase=use_phrase)
     except SearchUsageError as exc:
         _fail_usage(str(exc))
@@ -421,26 +413,9 @@ def prune(
     as_json: Annotated[bool, typer.Option("--json", help="Machine-readable output.")] = False,
 ) -> None:
     """Clear superseded unreferenced extracted_text bodies while keeping rows and hashes."""
-    root = _search_root(workspace).resolve()
-    if not root.is_dir():
-        _fail_usage(f"workspace path {root} is not a directory")
-    if not (root / DB_NAME).is_file():
-        _fail_usage(f"{root} has no {DB_NAME}")
-    try:
-        with lock(root):
-            ws = open_workspace(root)
-            try:
-                report = prune_workspace(ws, dry_run=dry_run, vacuum=vacuum)
-            finally:
-                ws.close()
-    except WorkspaceLocked as exc:
-        typer.echo(f"error: {exc}", err=True)
-        raise typer.Exit(EXIT_LOCKED) from None
-    except (WorkspaceError, ValueError) as exc:
-        _fail_usage(str(exc))
-    except sqlite3.Error as exc:
-        typer.echo(f"error: {exc}", err=True)
-        raise typer.Exit(EXIT_FAILED) from None
+    _, report = _with_locked_workspace(
+        workspace, lambda ws: prune_workspace(ws, dry_run=dry_run, vacuum=vacuum)
+    )
     if as_json:
         typer.echo(json.dumps(report, indent=2))
     else:
@@ -462,24 +437,32 @@ def prune(
     raise typer.Exit(EXIT_OK)
 
 
-def _inspect_roots(workspaces: list[Path] | None) -> list[Path]:
-    """Workspaces named on the command line, else the env var, else a solution directory.
+def _with_locked_workspace(workspace: Path | None, fn):
+    root = _search_root(workspace).resolve()
+    if not root.is_dir():
+        _fail_usage(f"workspace path {root} is not a directory")
+    if not (root / DB_NAME).is_file():
+        _fail_usage(f"{root} has no {DB_NAME}")
+    try:
+        with lock(root):
+            ws = open_workspace(root)
+            try:
+                return root, fn(ws)
+            finally:
+                ws.close()
+    except WorkspaceLocked as exc:
+        typer.echo(f"error: {exc}", err=True)
+        raise typer.Exit(EXIT_LOCKED) from None
+    except (WorkspaceError, ValueError) as exc:
+        _fail_usage(str(exc))
+    except sqlite3.Error as exc:
+        typer.echo(f"error: {exc}", err=True)
+        raise typer.Exit(EXIT_FAILED) from None
 
-    A missing path is left for `inspect_workspace` to reject. This function never
-    creates a directory.
-    """
-    if workspaces:
-        return workspaces
-    env = os.environ.get("COMMISSURE_WORKSPACE")
-    if env:
-        return [Path(env)]
-    cwd = Path.cwd()
-    if (cwd / "recipe").is_dir():
-        return [cwd / "workspace"]
-    _fail_usage(
-        "--workspace is required (or set COMMISSURE_WORKSPACE, or run from a solution"
-        " directory containing recipe/)"
-    )
+
+def _inspect_roots(workspaces: list[Path] | None) -> list[Path]:
+    """Workspaces named on the command line, else the env var, else a solution directory."""
+    return workspaces if workspaces else [_search_root(None)]
 
 
 def _search_root(workspace: Path | None) -> Path:
@@ -914,14 +897,26 @@ Reviewer = Annotated[
 AsJson = Annotated[bool, typer.Option("--json", help="Machine-readable output.")]
 
 
-def _review_open(workspace: Path | None, recipe: Path | None):
-    """The review connection (no lock, no migration) and the recipe, if any."""
+def _review_open(
+    workspace: Path | None,
+    recipe: Path | None,
+    *,
+    read_only: bool = False,
+    need_recipe: bool = True,
+):
+    """The review connection (no lock, no migration) and the recipe, if needed."""
     root = _search_root(workspace).resolve()
-    if recipe is None and (Path.cwd() / "recipe" / "recipe.py").is_file():
+    explicit_ws = workspace is not None or bool(os.environ.get("COMMISSURE_WORKSPACE"))
+    if (
+        need_recipe
+        and recipe is None
+        and not explicit_ws
+        and (Path.cwd() / "recipe" / "recipe.py").is_file()
+    ):
         recipe = Path.cwd() / "recipe"
     try:
-        loaded = load_recipe(recipe) if recipe is not None else None
-        conn = review.open_for_review(root)
+        loaded = load_recipe(recipe) if (need_recipe and recipe is not None) else None
+        conn = review.open_for_review(root, read_only=read_only)
     except (RecipeError, WorkspaceError) as exc:
         _fail_usage(str(exc))
     return root, conn, loaded
@@ -932,6 +927,9 @@ def _review_call(fn, *args, **kwargs):
         return fn(*args, **kwargs)
     except (review.ReviewError, WorkspaceError) as exc:
         _fail_usage(str(exc))
+    except sqlite3.Error as exc:
+        typer.echo(f"error: {exc}", err=True)
+        raise typer.Exit(EXIT_FAILED) from None
 
 
 @review_app.command("checks")
@@ -939,9 +937,9 @@ def review_checks(
     workspace: ReviewWorkspace = None, recipe: ReviewRecipe = None, as_json: AsJson = False
 ) -> None:
     """List every check with its question and current population. Writes nothing."""
-    _, conn, loaded = _review_open(workspace, recipe)
+    _, conn, loaded = _review_open(workspace, recipe, read_only=True)
     try:
-        rows = list(review.iter_checks_with_population(conn, loaded))
+        rows = _review_call(lambda: list(review.iter_checks_with_population(conn, loaded)))
     finally:
         conn.close()
     if as_json:
@@ -989,7 +987,9 @@ def review_next(
     as_json: AsJson = False,
 ) -> None:
     """Show the next sampled instance without a verdict, with what to check it against."""
-    root, conn, loaded = _review_open(workspace, recipe)
+    if sample is not None and instance is not None:
+        _fail_usage("pass at most one of --sample and --instance")
+    root, conn, loaded = _review_open(workspace, recipe, read_only=True)
     try:
         target = instance if instance is not None else _review_call(review.pending, conn, sample)
         detail = (
@@ -1018,7 +1018,7 @@ def review_record(
     as_json: AsJson = False,
 ) -> None:
     """Record a verdict. Verdicts are append-only; the latest on an instance counts."""
-    _, conn, _ = _review_open(workspace, None)
+    _, conn, _ = _review_open(workspace, None, need_recipe=False)
     try:
         verdict_id = _review_call(
             review.record, conn, instance, answer, reviewer=reviewer, note=note
@@ -1045,11 +1045,14 @@ def review_spot(
     """Record an ad hoc instance; its verdicts are reported but never counted in a rate."""
     root, conn, loaded = _review_open(workspace, recipe)
     try:
-        keys = _review_call(_resolve_subject_keys, conn, subject, root)
+        try:
+            keys = _resolve_subject_keys(conn, subject, root)
+        except ValueError as exc:  # no such subject, or more than one
+            _fail_usage(str(exc))
         instance_id = _review_call(
             review.spot, conn, loaded, check, keys, pointer=pointer, page=page
         )
-        detail = review.describe(conn, root, instance_id, loaded)
+        detail = _review_call(review.describe, conn, root, instance_id, loaded)
     finally:
         conn.close()
     if as_json:
@@ -1070,7 +1073,7 @@ def review_carry(
 
     Only pending instances are carried; one whose earlier answers conflict stays pending.
     """
-    _, conn, _ = _review_open(workspace, None)
+    _, conn, _ = _review_open(workspace, None, need_recipe=False)
     try:
         out = _review_call(review.carry, conn, sample, reviewer=reviewer)
     finally:
@@ -1091,9 +1094,9 @@ def review_report(
 ) -> None:
     """Per sample: verdict counts, error rate, its Wilson 95% interval, and whether the
     sampled results are still current. Writes nothing."""
-    _, conn, loaded = _review_open(workspace, recipe)
+    _, conn, loaded = _review_open(workspace, recipe, read_only=True)
     try:
-        rep = review.report(conn, loaded)
+        rep = _review_call(review.report, conn, loaded)
     finally:
         conn.close()
     if as_json:
@@ -1128,23 +1131,9 @@ def sources_relocate(
     as_json: AsJson = False,
 ) -> None:
     """Rewrite folder source paths at or under <old> to <new>, keeping source ids."""
-    root = _search_root(workspace).resolve()
-    if not root.is_dir():
-        _fail_usage(f"workspace path {root} is not a directory")
-    if not (root / DB_NAME).is_file():
-        _fail_usage(f"{root} has no {DB_NAME}")
-    try:
-        with lock(root):
-            ws = open_workspace(root)
-            try:
-                relocated = relocate_sources(ws, old, new, dry_run=dry_run)
-            finally:
-                ws.close()
-    except WorkspaceLocked as exc:
-        typer.echo(f"error: {exc}", err=True)
-        raise typer.Exit(EXIT_LOCKED) from None
-    except (WorkspaceError, ValueError) as exc:
-        _fail_usage(str(exc))
+    root, relocated = _with_locked_workspace(
+        workspace, lambda ws: relocate_sources(ws, old, new, dry_run=dry_run)
+    )
     report = {
         "workspace": str(root),
         "dry_run": dry_run,
@@ -1173,23 +1162,9 @@ def sources_retire(
     as_json: AsJson = False,
 ) -> None:
     """Tombstone every current item of a source and mark the source retired."""
-    root = _search_root(workspace).resolve()
-    if not root.is_dir():
-        _fail_usage(f"workspace path {root} is not a directory")
-    if not (root / DB_NAME).is_file():
-        _fail_usage(f"{root} has no {DB_NAME}")
-    try:
-        with lock(root):
-            ws = open_workspace(root)
-            try:
-                out = retire_source(ws, source_id, dry_run=dry_run)
-            finally:
-                ws.close()
-    except WorkspaceLocked as exc:
-        typer.echo(f"error: {exc}", err=True)
-        raise typer.Exit(EXIT_LOCKED) from None
-    except (WorkspaceError, ValueError) as exc:
-        _fail_usage(str(exc))
+    root, out = _with_locked_workspace(
+        workspace, lambda ws: retire_source(ws, source_id, dry_run=dry_run)
+    )
     report = {"workspace": str(root), "dry_run": dry_run, **out}
     if as_json:
         typer.echo(json.dumps(report, indent=2))

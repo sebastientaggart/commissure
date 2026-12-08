@@ -17,7 +17,7 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict
 
-from commissure.deliver.html import page_external_resource_count, render_page
+from commissure.deliver.html import render_page
 
 _TEMPLATE_DIR = Path(__file__).resolve().parent / "templates"
 _TEMPLATE = "record_table.html.j2"
@@ -173,19 +173,8 @@ def write_record_table(
         "row_count": len(rows),
         "is_empty": not rows,
     }
-    preview = render_page(
-        template_dir=_TEMPLATE_DIR,
-        template_name=_TEMPLATE,
-        context=context,
-        title=title,
-        subtitle=subtitle,
-        brand_dir=brand_dir,
-    )
-    hits = page_external_resource_count(preview, brand_dir)
-    if hits:
-        raise ValueError(f"refusing to write table: {hits} external resource URL(s)")
-
-    # Assets copy only after the scan; write the data files only after that succeeds.
+    # `render_page` scans for external resource URLs before copying assets; nothing is
+    # written to `dest` if the page fails the offline check.
     html = render_page(
         template_dir=_TEMPLATE_DIR,
         template_name=_TEMPLATE,
@@ -197,18 +186,18 @@ def write_record_table(
     )
     csv_path = dest / f"{stem}.csv"
     html_path = dest / f"{stem}.html"
-    buf = io.StringIO()
-    writer = csv.writer(buf, lineterminator="\n")
-    writer.writerow(headers)
-    writer.writerows(rows)
-    csv_path.write_text(buf.getvalue(), encoding="utf-8")
+    with csv_path.open("w", encoding="utf-8", newline="") as f:
+        writer = csv.writer(f, lineterminator="\n")
+        writer.writerow(headers)
+        writer.writerows(rows)
     html_path.write_text(html, encoding="utf-8")
 
     if not csv_path.is_file() or csv_path.stat().st_size == 0:
         raise RuntimeError(f"output {csv_path.name} is missing or empty")
     if not html_path.is_file() or html_path.stat().st_size == 0:
         raise RuntimeError(f"output {html_path.name} is missing or empty")
-    data_rows = sum(1 for _ in csv.reader(csv_path.open(encoding="utf-8"))) - 1
+    with csv_path.open("r", encoding="utf-8", newline="") as f:
+        data_rows = sum(1 for _ in csv.reader(f)) - 1
     if data_rows != len(records):
         raise RuntimeError(
             f"CSV row count {data_rows} does not match {len(records)} input record(s)"
