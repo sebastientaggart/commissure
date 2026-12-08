@@ -55,13 +55,7 @@ from commissure.limits import Limits, is_limit_quarantine_stale, resolve_limits
 from commissure.llm import validate_stage_llm
 from commissure.parse import DEFAULT_FOR, PARSERS, ParserUnavailable, extension
 from commissure.parse.step import parse_plan
-from commissure.progress import (
-    estimate_remaining_seconds,
-    format_remaining,
-)
-from commissure.progress import (
-    format_elapsed as _format_elapsed,
-)
+from commissure.progress import estimate_remaining_seconds, format_elapsed, format_remaining
 from commissure.recipes import (
     Interface,
     Recipe,
@@ -571,7 +565,7 @@ def _make_busy_status(
         label=label,
         source=source,
         elapsed_seconds=elapsed,
-        elapsed_display=_format_elapsed(elapsed),
+        elapsed_display=format_elapsed(elapsed),
         short_label=short_label,
         done=done,
         total=total,
