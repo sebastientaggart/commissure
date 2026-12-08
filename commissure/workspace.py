@@ -985,6 +985,20 @@ MIGRATIONS: list[str] = [
     ALTER TABLE runs ADD COLUMN stage_manifest TEXT
         CHECK (stage_manifest IS NULL OR json_valid(stage_manifest));
     """,
+    # 12: what an edge rests on (`EdgeSpec.backed_by`, commissure/graph.py): links from an
+    # edge to evidence rows of the record its outcome stored, so the edge shows the same
+    # checked passage. Rows belong to their run's snapshot and are never modified.
+    """
+    CREATE TABLE edge_evidence (
+        edge_id      INTEGER NOT NULL REFERENCES edges (id),
+        evidence_id  INTEGER NOT NULL REFERENCES evidence (id),
+        PRIMARY KEY (edge_id, evidence_id)
+    );
+    CREATE INDEX edge_evidence_evidence ON edge_evidence (evidence_id);
+    CREATE TRIGGER edge_evidence_never_modified BEFORE UPDATE ON edge_evidence BEGIN
+        SELECT RAISE(ABORT, 'edge evidence rows are never modified');
+    END;
+    """,
 ]
 
 

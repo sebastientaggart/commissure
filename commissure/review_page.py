@@ -116,6 +116,19 @@ def _reviewer_cookie(reviewer: str) -> str:
 TREE_MAX_BYTES = 5 << 20  # larger JSON originals are offered as raw text only
 TREE_OPEN_DEPTH = 2  # levels open by default; deeper ones open only on the path to a mark
 HTML_TYPES = frozenset({".html", ".htm"})
+
+
+def original_url(version_id: int, locator: str, page: int | None = None) -> str:
+    """Where `/review` shows one original best: JSON as a tree, HTML as the sanitized view,
+    anything else as stored (a PDF opened at `page`)."""
+    ext = PurePosixPath(locator).suffix.lower()
+    if ext == ".json":
+        return f"/review/tree/{version_id}"
+    if ext in HTML_TYPES:
+        return f"/review/html/{version_id}"
+    return f"/review/original/{version_id}" + (f"#page={page}" if page else "")
+
+
 HTML_MAX_BYTES = 5 << 20  # larger HTML originals are offered as download only
 _HTML_MAX_DEPTH = 64  # caps emitted nesting so deep markup cannot stall browser layout
 _HTML_MAX_SPAN = 100  # caps colspan/rowspan so huge spans cannot DoS table layout

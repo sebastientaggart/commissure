@@ -305,9 +305,17 @@ def render(report: dict[str, Any], console: Console) -> None:
         _table(
             console,
             "Current graph",
-            ["stage", "table", "kind", "n", "unresolved", "stale"],
+            ["stage", "table", "kind", "n", "unresolved", "backed", "stale"],
             [
-                [row["stage"], row["table"], row["kind"], row["n"], row["unresolved"], row["stale"]]
+                [
+                    row["stage"],
+                    row["table"],
+                    row["kind"],
+                    row["n"],
+                    row["unresolved"],
+                    row["backed"],
+                    row["stale"],
+                ]
                 for row in ws["graph"]
             ],
         )
@@ -745,16 +753,19 @@ def _review_exposure(conn: sqlite3.Connection, recipe: Recipe | None) -> list[di
 
 def _graph(conn: sqlite3.Connection) -> list[dict[str, Any]]:
     """Current entities and edges per (stage, kind); `unresolved` counts edge targets
-    kept as raw text, `stale` rows whose emitting outcome is stale for any reason."""
+    kept as raw text, `backed` edges linked to checked evidence (`EdgeSpec.backed_by`),
+    `stale` rows whose emitting outcome is stale for any reason."""
     stale = "sum(version_stale OR code_stale OR params_stale OR input_stale)"
     rows = conn.execute(
         f"""
         SELECT stage, 'entity' AS "table", kind, count(*) AS n, NULL AS unresolved,
-               {stale} AS stale
+               NULL AS backed, {stale} AS stale
         FROM current_entities GROUP BY stage, kind
         UNION ALL
-        SELECT stage, 'edge', kind, count(*), count(target_unresolved), {stale}
-        FROM current_edges GROUP BY stage, kind
+        SELECT stage, 'edge', kind, count(*), count(target_unresolved),
+               sum(EXISTS (SELECT 1 FROM edge_evidence ee WHERE ee.edge_id = ce.edge_id)),
+               {stale}
+        FROM current_edges ce GROUP BY stage, kind
         ORDER BY stage, "table" DESC, kind
         """
     ).fetchall()

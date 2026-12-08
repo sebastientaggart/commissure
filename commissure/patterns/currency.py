@@ -341,7 +341,8 @@ class Node:
 @dataclass(frozen=True)
 class Link:
     """An edge as a core row. ``held`` False keeps the target as ``target_unresolved`` (its
-    key), so an authority not in the intake joins its entity on the key string."""
+    key), so an authority not in the intake joins its entity on the key string.
+    ``backed_by`` passes to ``EdgeSpec.backed_by``: evidence the stage's payload carries."""
 
     kind: str
     source_key: str
@@ -349,6 +350,7 @@ class Link:
     held: bool
     files: tuple[str, ...]
     evidence: str | None = None
+    backed_by: tuple[Any, ...] = ()
 
 
 def graph_rows(
@@ -404,6 +406,7 @@ def graph_rows(
             ),
             evidence=link.evidence,
             item_version_ids=versions(link.files, f"edge {link.kind} {link.source_key}"),
+            backed_by=tuple(link.backed_by),
         )
         for link in links
     ]

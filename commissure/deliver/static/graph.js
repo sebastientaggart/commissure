@@ -122,6 +122,9 @@
     var maxDegree = Math.max.apply(null, [1].concat(nodes.map(function (n) {
       return degree[n.id];
     })));
+    var backedCount = edges.filter(function (e) {
+      return e.cites && e.cites.length;
+    }).length;
     var maxCount = Math.max.apply(null, [1].concat(edges.map(function (e) {
       return e.count;
     })));
@@ -154,6 +157,14 @@
     var filters = el("div", { className: "graph-filters" });
     var hiddenKinds = {};
     var hiddenEdgeKinds = {};
+    var onlyBacked = false;
+    var byEdgeId = {};
+    edges.forEach(function (e) {
+      byEdgeId[e.id] = e;
+    });
+    function edgeOn(e) {
+      return !hiddenEdgeKinds[e.kind] && (!onlyBacked || (e.cites && e.cites.length > 0));
+    }
     var showUnresolved = false;
     function checkbox(label, color, checked, onChange, hollow) {
       var wrap = el("label", { className: "graph-filter" });
@@ -189,18 +200,28 @@
         }, true));
     }
     filters.appendChild(nodeGroup);
-    if (edgeKinds.length > 1) {
+    var partlyBacked = backedCount > 0 && backedCount < edges.length;
+    if (edgeKinds.length > 1 || partlyBacked) {
       var edgeCounts = countBy(edges, "kind");
       var edgeGroup = el("div", { className: "graph-filter-group", role: "group",
         "aria-label": "Link kinds" });
       edgeGroup.appendChild(el("span", { className: "muted" }, "Links:"));
-      edgeKinds.forEach(function (kind) {
-        edgeGroup.appendChild(checkbox(kind + " (" + edgeCounts[kind] + ")", null, true,
-          function (on) {
-            hiddenEdgeKinds[kind] = !on;
+      if (edgeKinds.length > 1) {
+        edgeKinds.forEach(function (kind) {
+          edgeGroup.appendChild(checkbox(kind + " (" + edgeCounts[kind] + ")", null, true,
+            function (on) {
+              hiddenEdgeKinds[kind] = !on;
+              apply();
+            }));
+        });
+      }
+      if (partlyBacked) {
+        edgeGroup.appendChild(checkbox("only with a checked passage (" + backedCount + ")",
+          null, false, function (on) {
+            onlyBacked = on;
             apply();
           }));
-      });
+      }
       filters.appendChild(edgeGroup);
     }
 
@@ -331,7 +352,7 @@
       var frontier = [id];
       var adjacency = {};
       edges.forEach(function (e) {
-        if (hiddenEdgeKinds[e.kind] || !allowed[e.source] || !allowed[e.target]) {
+        if (!edgeOn(e) || !allowed[e.source] || !allowed[e.target]) {
           return;
         }
         (adjacency[e.source] = adjacency[e.source] || []).push(e.target);
@@ -379,7 +400,7 @@
         // no shown link are left out (search still finds them) unless nothing links at all.
         var linked = {};
         edges.forEach(function (e) {
-          if (!hiddenEdgeKinds[e.kind] && allowed[e.source] && allowed[e.target] &&
+          if (edgeOn(e) && allowed[e.source] && allowed[e.target] &&
             e.source !== e.target) {
             linked[e.source] = (linked[e.source] || 0) + 1;
             linked[e.target] = (linked[e.target] || 0) + 1;
@@ -423,7 +444,7 @@
           }
         });
         cy.edges().forEach(function (e) {
-          if (hiddenEdgeKinds[e.data("kind")] || !shown[e.data("source")] ||
+          if (!edgeOn(byEdgeId[e.id()]) || !shown[e.data("source")] ||
             !shown[e.data("target")]) {
             e.addClass("hidden");
           }
@@ -573,9 +594,7 @@
     }
 
     function showEdge(id) {
-      var e = edges.filter(function (x) {
-        return x.id === id;
-      })[0];
+      var e = byEdgeId[id];
       panel.textContent = "";
       panel.appendChild(el("h3", {}, e.kind));
       var ends = el("p", { className: "graph-ends" });
@@ -589,8 +608,31 @@
         meta.appendChild(badge("stale", "badge-warn"));
       }
       panel.appendChild(meta);
+      if (e.cites && e.cites.length) {
+        panel.appendChild(el("h4", {}, "Rests on"));
+        var cites = el("ul", { className: "graph-cites" });
+        e.cites.forEach(function (c) {
+          var li = el("li");
+          if (c.text) {
+            li.appendChild(el("q", {}, c.text));
+          }
+          var where = el("span", { className: "graph-where muted" },
+            (c.locator || "") + (c.page ? ", page " + c.page : ""));
+          li.appendChild(where);
+          if (c.ocr) {
+            li.appendChild(badge("OCR", "badge-ocr"));
+          }
+          if (c.url) {
+            li.appendChild(el("a", { href: c.url }, "Open"));
+          }
+          cites.appendChild(li);
+        });
+        panel.appendChild(cites);
+        panel.appendChild(el("p", { className: "muted" },
+          "Checked against the text when the result was stored."));
+      }
       if (e.evidence && e.evidence.length) {
-        panel.appendChild(el("h4", {}, "Evidence"));
+        panel.appendChild(el("h4", {}, e.cites && e.cites.length ? "Note" : "Evidence"));
         var ul = el("ul", { className: "graph-evidence" });
         e.evidence.forEach(function (t) {
           ul.appendChild(el("li", {}, t));

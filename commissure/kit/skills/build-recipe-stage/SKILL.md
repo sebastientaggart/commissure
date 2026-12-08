@@ -130,7 +130,9 @@ record describing the files. It is not an interface.
   `capLabels`, `referenceLines`).
 - For a graph of entities and edges, use `commissure.patterns.graph_view` (`graph_elements`,
   `graph_html`) with `scripts=("cytoscape.min.js",)`, which loads `static/graph.js`; don't
-  write Cytoscape setup in the recipe (`docs/guide.md`, "Entities and Edges").
+  write Cytoscape setup in the recipe. Back each edge a reader relies on with the payload
+  `Evidence` it mirrors (`EdgeSpec(backed_by=...)`) so the view shows the checked quote
+  (`docs/guide.md`, "Entities and Edges").
 - Form labels and `.field-hint` above `.form-row`; table filters in `.section-toolbar`
   (details in the `report.css` header). Concise `thead th` labels.
 - Branding only in `recipe/brand/{brand.css,header.html,footer.html,logo.svg}`. List brand

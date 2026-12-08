@@ -21,6 +21,10 @@ Rules:
 - ``labels`` and ``links`` are keyed like the query API: ``(kind, key)`` or ``"item:<id>"``.
   An entity without a label uses its ``label``, ``name``, or ``title`` attribute, then its key;
   an item uses its key. A link is shown as given: pass only URLs the page can open.
+- An edge's ``backed_by`` evidence (checked by core, in the payload) becomes its
+  ``cites``: quote, file, page, OCR flag, distinct, up to ``evidence_limit``. With
+  ``original_links``, each one links to its original on ``commissure serve``'s ``/review``
+  pages; leave it off for a file opened without the server.
 - Edge ``evidence`` is the recipe's free text, not a checked ``Evidence``; the view says so.
 """
 
@@ -32,6 +36,7 @@ from html import escape
 from typing import Any
 
 from commissure.graph import EdgeRow, EntityRow
+from commissure.review_page import original_url
 
 NodeKey = tuple[str, str] | str
 
@@ -65,6 +70,7 @@ def graph_elements(
     labels: Mapping[NodeKey, str] | None = None,
     links: Mapping[NodeKey, str] | None = None,
     evidence_limit: int = 5,
+    original_links: bool = False,
 ) -> dict[str, Any]:
     """Nodes and edges for ``graph_html``, in first-seen order."""
     labels = labels or {}
@@ -152,10 +158,23 @@ def graph_elements(
                 "count": 0,
                 "weight": None,
                 "evidence": [],
+                "cites": [],
                 "stale": False,
                 "stages": [],
             }
         edge["count"] += 1
+        for ev in row.backed_by:
+            cite = {
+                "text": ev.text,
+                "locator": ev.locator,
+                "page": ev.page,
+                "ocr": bool(ev.via_ocr),
+                "url": original_url(ev.item_version_id, ev.locator or "", ev.page)
+                if original_links
+                else None,
+            }
+            if cite not in edge["cites"] and len(edge["cites"]) < evidence_limit:
+                edge["cites"].append(cite)
         if row.weight is not None:
             edge["weight"] = (edge["weight"] or 0.0) + row.weight
         text = (row.evidence or "").strip()

@@ -17,7 +17,7 @@ from commissure.workspace import (
 
 TABLES = {
     "sources", "runs", "items", "item_versions", "entities", "edges",
-    "entity_provenance", "edge_provenance", "extracted_text", "extracted_text_fts",
+    "entity_provenance", "edge_provenance", "edge_evidence", "extracted_text", "extracted_text_fts",
     "records", "outcomes", "outcome_inputs", "stages",
     "llm_cache", "llm_calls", "evidence",
     "review_samples", "review_instances", "verdicts",

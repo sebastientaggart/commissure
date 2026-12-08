@@ -1832,6 +1832,30 @@ input.user-invalid-fallback + .field-error {
   padding-left: 1.1rem;
 }
 
+.graph-cites {
+  margin: 0 0 0.4rem;
+  padding: 0;
+  list-style: none;
+}
+
+.graph-cites > li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.2rem 0.5rem;
+  margin: 0 0 0.5rem;
+  padding-left: 0.6rem;
+  border-left: 3px solid var(--brand-primary);
+}
+
+.graph-cites q {
+  flex-basis: 100%;
+}
+
+.graph-where {
+  font-size: 0.85rem;
+}
+
 .graph-panel button.graph-jump {
   padding: 0;
   border: 0;

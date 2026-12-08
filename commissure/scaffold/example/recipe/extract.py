@@ -6,7 +6,7 @@ for a form this regular, and every result is a span core checks against the text
 Each topic and position is also a graph row: an `about` edge from the comment to a `topic`
 entity and a `states` edge to a `position` entity, so `commissure inspect` and the interface
 can ask which comments raise what. The proof stays in the payload: the edge says where the
-link came from, the field it mirrors carries the checked span a reviewer grades.
+link came from and is backed by the checked span a reviewer grades.
 """
 
 import re
@@ -41,8 +41,8 @@ TOPICS = {
 def _graph(item: Item, comment: Comment) -> dict[str, list]:
     """A `topic` entity and an `about` edge per topic, and a `states` edge to the position.
 
-    Each row mirrors a payload field whose `Evidence` core checks; the edge's `evidence` is
-    the same quote as text, which the graph view shows when a link is selected.
+    Each edge is `backed_by` the payload `Evidence` it mirrors: core links the edge to that
+    checked span, so the graph view shows the quote and review grades it in one place.
     """
     entities = [EntitySpec(kind="topic", key=m.topic) for m in comment.topics]
     edges = [
@@ -50,7 +50,7 @@ def _graph(item: Item, comment: Comment) -> dict[str, list]:
             kind="about",
             source_item_key=item.key,
             target_entity_key=("topic", m.topic),
-            evidence=m.evidence.text,
+            backed_by=(m.evidence,),
         )
         for m in comment.topics
     ]
@@ -61,7 +61,7 @@ def _graph(item: Item, comment: Comment) -> dict[str, list]:
                 kind="states",
                 source_item_key=item.key,
                 target_entity_key=("position", comment.position),
-                evidence=comment.position_evidence.text,
+                backed_by=(comment.position_evidence,),
             )
         )
     return {"entities": entities, "edges": edges}

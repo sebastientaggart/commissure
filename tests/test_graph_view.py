@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import re
 
+from commissure.evidence import Evidence
 from commissure.graph import EdgeRow, EntityRow
 from commissure.patterns.graph_view import graph_elements, graph_html
 
@@ -24,7 +25,9 @@ def _entity(kind, key, *, stage="r.a", stale=False, **attributes) -> EntityRow:
     )
 
 
-def _edge(kind, *, source, target=None, unresolved=None, evidence=None, stale=False) -> EdgeRow:
+def _edge(
+    kind, *, source, target=None, unresolved=None, evidence=None, stale=False, backed_by=()
+) -> EdgeRow:
     def entity(value):
         return value if isinstance(value, tuple) else None
 
@@ -47,6 +50,7 @@ def _edge(kind, *, source, target=None, unresolved=None, evidence=None, stale=Fa
         outcome_id=1,
         run_id=1,
         stale=stale,
+        backed_by=backed_by,
     )
 
 
@@ -103,3 +107,35 @@ def test_graph_html_keeps_hostile_labels_inside_the_data():
     payload = re.search(r'id="g-data">(.*)</script>$', html).group(1)
     assert json.loads(payload) == elements
     assert 'data-max-nodes="50"' in html and 'data-graph="g-data"' in html
+
+
+def _cited(text, locator, page=None, *, version=7):
+    return Evidence(
+        kind="quote",
+        item_version_id=version,
+        extracted_text_id=1,
+        start=0,
+        end=len(text),
+        text=text,
+        page=page,
+        locator=locator,
+        via_ocr=locator.endswith(".pdf"),
+    )
+
+
+def test_checked_evidence_becomes_citations_linked_only_when_asked():
+    pdf, html = _cited("the levy", "c21.pdf", 2), _cited("staff", "c04.html", version=8)
+    rows = [
+        _edge("about", source="item:1", target=("topic", "t"), backed_by=(pdf,)),
+        _edge("about", source="item:1", target=("topic", "t"), backed_by=(pdf, html)),
+    ]
+    [edge] = graph_elements([], rows)["edges"]
+    assert edge["cites"] == [
+        {"text": "the levy", "locator": "c21.pdf", "page": 2, "ocr": True, "url": None},
+        {"text": "staff", "locator": "c04.html", "page": None, "ocr": False, "url": None},
+    ]
+    [linked] = graph_elements([], rows, original_links=True)["edges"]
+    assert [c["url"] for c in linked["cites"]] == [
+        "/review/original/7#page=2",
+        "/review/html/8",
+    ]

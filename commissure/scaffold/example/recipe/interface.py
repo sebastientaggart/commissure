@@ -61,7 +61,7 @@ def _graph(view: InterfaceView) -> str:
     """Comments linked to the topics they raise and the position they state.
 
     A comment node is labeled with its file name and opens its original; selecting a link
-    shows the quote it rests on.
+    shows the checked quote it rests on, with a link to that page of the original.
     """
     labels, links = {}, {}
     for rec in view.records("extract"):
@@ -70,7 +70,9 @@ def _graph(view: InterfaceView) -> str:
         if ev is not None:
             labels[rec.subject_key] = ev.locator or rec.subject_key
             links[rec.subject_key] = _original_url(ev)
-    elements = graph_elements(view.entities(), view.edges(), labels=labels, links=links)
+    elements = graph_elements(
+        view.entities(), view.edges(), labels=labels, links=links, original_links=True
+    )
     return (
         "<section><h2>How comments connect</h2><p>Each comment links to the topics it raises "
         "and the position it states. Select a node or a link to see where it comes from.</p>"

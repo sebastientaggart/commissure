@@ -898,7 +898,7 @@ def recipe_plan(
     ) -> None:
         # Graph rows key on the outcome, which does not exist yet inside `store`; a
         # GraphError here rolls the subject back and fails the run, like EvidenceError.
-        index_graph(conn, run_id, outcome_id, s.input, env.entities, env.edges)
+        index_graph(conn, run_id, outcome_id, s.input, env.entities, env.edges, env.payload)
 
     return Plan(
         step=full,
