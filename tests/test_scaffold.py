@@ -421,3 +421,52 @@ def test_the_project_readme_and_guide_keep_the_backup_section():
     dropped the only operator-facing backup section with docs/user-guide.md; this guards it."""
     assert "## Back up" in (TEMPLATES["project"] / "README.md").read_text()
     assert "\n## 7. Keeping Verdicts\n" in (KIT / "docs" / "guide.md").read_text()
+
+
+def test_notes_template_has_constraints_and_matches_example():
+    """Operators need a place in docs/notes.md to state data-handling limits, available models,
+    remote-model policy, and first-slice scope before investigation, and the example stays in
+    sync with the project template."""
+    for kind in ("project", "example"):
+        sections = [
+            line
+            for line in TEMPLATES[kind].joinpath("docs", "notes.md").read_text().splitlines()
+            if line.startswith("## ")
+        ]
+        assert sections == [
+            "## Purpose",
+            "## Audience",
+            "## Deliverables",
+            "## Constraints",
+            "## Open questions",
+        ], kind
+
+    project_notes = (TEMPLATES["project"] / "docs" / "notes.md").read_text()
+    constraints = project_notes.split("## Constraints", 1)[1].split("## Open questions", 1)[0]
+    assert "**TODO:**" in constraints
+    assert "provider:model" in constraints
+    assert "base_url" in constraints
+    assert "allow_remote=True" in constraints
+    assert "limit where they may go" in constraints
+    assert "first slice" in constraints
+
+    example_notes = (TEMPLATES["example"] / "docs" / "notes.md").read_text()
+    example_constraints = example_notes.split("## Constraints", 1)[1].split("## Open questions", 1)[
+        0
+    ]
+    assert "**TODO:**" not in example_constraints
+    assert example_constraints.strip()
+
+
+def test_investigate_skill_reads_constraints_and_asks_instead_of_probing():
+    """investigate-solution reads Constraints, asks instead of probing ports or assuming a
+    provider, keeps model/hardware/data-classification calls with the operator, and separates
+    stated constraints from verification."""
+    skill = (KIT / "skills" / "investigate-solution" / "SKILL.md").read_text()
+    assert "## Constraints" in skill
+    assert "scanning ports" in skill or "probing ports" in skill
+    assert "assuming a provider" in skill
+    assert "recommend models" in skill
+    assert "judge hardware" in skill
+    assert "classify" in skill
+    assert "stated" in skill.lower() and "verified" in skill.lower()

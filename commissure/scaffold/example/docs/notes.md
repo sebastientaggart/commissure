@@ -12,6 +12,10 @@ The library board, which reads the tally and spot-checks quotes.
 
 The `tally` record and the interface (`uv run commissure serve`).
 
+## Constraints
+
+Fictional public comments with no data-handling restrictions. Everything runs offline on this machine with no model (deterministic extraction only), over the full corpus in one slice.
+
 ## Open questions
 
 None: the example's contract (`AGENTS.md`) is approved.

@@ -15,7 +15,7 @@ Goal: complete the contract sections of the solution's `AGENTS.md` for operator 
 
 1. The solution's `AGENTS.md` and core's rules (`.agents/commissure/AGENTS.md`).
 2. `README.md` and every file in `docs/` except local scratch plans in `docs/plans/` or `docs/plan-*.md`.
-3. If every section of `docs/notes.md` still holds only its `**TODO:**` placeholder, stop and ask the operator to describe the job there. A section still at `**TODO:**` when others are written is an open question: carry it into `## Open questions`. If the file is absent (solutions scaffolded before that template), continue without requiring it.
+3. Read `docs/notes.md`, including `## Constraints` (data-handling limits, available models with `provider:model` and `base_url`, whether remote models are allowed, and any deadline or scope for a first slice). If every section of `docs/notes.md` still holds only its `**TODO:**` placeholder, stop and ask the operator to describe the job there. A section still at `**TODO:**` when others are written is an open question: carry it into `## Open questions`. If the file or its `## Constraints` heading is absent (solutions scaffolded before that template), continue without requiring it.
 4. Common patterns to consider: folder-level groups (`PurePosixPath(item.locator).parent.name`), `text=("ocr", "default")` when scanned PDFs exist, explicit `Group.excluded` handling on group and run stages, and trust-ordered extraction rules.
 
 ## 2. Reconnaissance
@@ -32,16 +32,19 @@ Goal: complete the contract sections of the solution's `AGENTS.md` for operator 
    ```
    Use the report as measurements: locator-parent counts, lines repeated across pages or files, identical `text_hash` sets under one `(parser, parser_version)`, table first-row signatures (`parsed_table`, or `probe_sheet` only when that sheet was not parsed), unreadable pages with gate reasons, and OCR pages whose `flags` contain `ocr` with `Block.confidence`. A missing OCR row on an unreadable page is `ocr not run`, never empty text. OCR text is lower trust (`0/O`, `1/I`, digit and punctuation slips). The report does not assign document roles, trust order, or quarantine rules.
 4. **Spot-check originals** against probe, parse, and recon. Every discrepancy becomes a domain rule, a quarantine rule, or a test fixture.
-5. **Split deterministic vs. LLM residue**: use regex, structure, and table topology first; reserve `ctx.llm` for genuine judgment residue and ask the operator if `allow_remote=True` is needed.
+5. **Split deterministic vs. LLM residue**: use regex, structure, and table topology first; reserve `ctx.llm` for genuine judgment residue. Before proposing any stage that calls a model, read `## Constraints` in `docs/notes.md`:
+   - **Ask, don't probe:** when a proposed stage needs a model and `## Constraints` is absent, still `**TODO:**`, or says nothing about models or data handling, ask the operator rather than scanning ports or assuming a provider.
+   - **Ask, never decide:** do not recommend models, judge hardware, or classify data (personal or health information, contract or licensing terms, agency policy). Those decisions belong to the operator, who weighs data-handling limits before approving `allow_remote=True`.
+   - **Stated vs. verified:** `## Constraints` records what the operator wants and allows, not that a named server or model is currently reachable or works; treat a stated model as unverified until checked.
 
 ## 3. Fill the contract in `AGENTS.md` and stop
 
 Complete every contract section (delete none), and keep each to the contract: put probe and recon measurements, history, and longer reasoning in a file under `docs/` and cite it.
-- **Purpose**: operation, audience, outputs/interfaces, required extras (e.g. `commissure[docx]`).
+- **Purpose**: operation, audience, outputs/interfaces, required extras (e.g. `commissure[docx]`), and any operator-stated data-handling limits, remote-model policy, or first-slice scope/deadline from `docs/notes.md`.
 - **Inputs**: sources (`intake/<batch>`), roles, locators, file types, probe and OCR findings citing filenames.
 - **Domain rules**: each rule paired with the input that motivated it.
 - **Quarantine rules**: every `warning` and `quarantined` condition, its `reason_code`, and the test name that will prove it fires.
 - **Acceptance gate**: outcome count thresholds and any core fail-closed defaults tightened or relaxed.
 - **Definition of done**: operator verification checklist before outputs ship.
 
-Append `## Proposed stages` (stage name, subject, needs, roles, text, schema, one-line summary) and `## Open questions`. Stop and report findings for operator review. Don't write `STAGES`, schemas, or stage code yet.
+Append `## Proposed stages` (stage name, subject, needs, roles, text, schema, one-line summary, plus stated model and remote policy for any LLM stage) and `## Open questions` (including any missing model or data-handling answers, to be recorded in `docs/notes.md` and `AGENTS.md` once decided). Stop and report findings for operator review. Don't write `STAGES`, schemas, or stage code yet.
