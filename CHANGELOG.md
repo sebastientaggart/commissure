@@ -7,7 +7,7 @@ Changes to Commissure core that a solution author may need to act on. A solution
 - **Added:** a new capability a solution may want to adopt, such as a helper graduated to `commissure/patterns/` that replaces code in a recipe.
 - History before 0.3.0 is in git.
 
-## Unreleased
+## 0.6.2
 
 - **Upgrading:** The `html` parser's version changed to align BOM decoding (checking UTF-32 before UTF-16) and extracted-text quality checks with the `text` parser (`commissure/probe/decoding.py`), so existing solutions with `.html` or `.htm` items will re-parse their HTML items on the next `uv run commissure run --step parse` (other formats are unaffected). Where extracted text is unchanged, downstream stages do not go stale and cached model responses and `Evidence` verdicts carry. HTML items whose extracted text contains `U+FFFD` replacement characters (including corrupt BOM-prefixed bytes or the five undefined Windows-1252 bytes) or non-whitespace C0/C1 control characters other than `\f` now record `replacement_chars`, `control_chars`, and `nul_chars` in `metadata` and emit `warning` diagnostics (`replacement_chars`, `control_chars`), and UTF-32-BOM HTML files (including sanitized views at `/review/html/<version>`) now decode cleanly. No recipe API changes; run `uv run commissure agent-kit` for the updated guide wording.
 - **Upgrading:** `InterfaceView.records(stage)` now excludes fallback records by default (`include_fallback=False`) so served dashboards agree with downstream stages instead of silently counting earlier valid records of items quarantined or skipped on a later run. An interface that intentionally displays earlier valid records for quarantined/skipped items passes `view.records(stage, include_fallback=True)` and inspects `record.fallback`.
