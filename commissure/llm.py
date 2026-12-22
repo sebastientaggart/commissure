@@ -54,7 +54,7 @@ from dataclasses import dataclass, field
 from typing import Any, NamedTuple, Protocol, Union, get_args, get_origin
 from urllib.parse import urlparse
 
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel, ConfigDict, ValidationError
 
 from commissure.workspace import _CONN_LOCK, transaction, utc_now
 
@@ -280,7 +280,11 @@ def parse_model_spec(spec: str, params: Mapping[str, Any] | None = None) -> Mode
     )
 
 
-def validate_stage_llm(params: Mapping[str, Any] | None) -> ModelTarget | None:
+def validate_stage_llm(
+    params: Mapping[str, Any] | None,
+    *,
+    require_context_tokens: bool = True,
+) -> ModelTarget | None:
     """Validate LLM configuration at stage startup before any network or run activity.
 
     Returns `None` when no model is configured. Raises `RemoteModelRefused` if a
@@ -305,14 +309,15 @@ def validate_stage_llm(params: Mapping[str, Any] | None) -> ModelTarget | None:
                 f"provider '{target.provider}' requires environment variable "
                 f"{target.required_env_key} to be set"
             )
-    context = cfg.get("context_tokens")
-    if context is None:
-        raise LLMConfigError(
-            "stage parameter 'context_tokens' is required with 'model' "
-            "(the model's context window in tokens)"
-        )
-    if isinstance(context, bool) or not isinstance(context, int) or context <= 0:
-        raise LLMConfigError(f"context_tokens must be a positive integer, got {context!r}")
+    if require_context_tokens:
+        context = cfg.get("context_tokens")
+        if context is None:
+            raise LLMConfigError(
+                "stage parameter 'context_tokens' is required with 'model' "
+                "(the model's context window in tokens)"
+            )
+        if isinstance(context, bool) or not isinstance(context, int) or context <= 0:
+            raise LLMConfigError(f"context_tokens must be a positive integer, got {context!r}")
     return target
 
 
@@ -1076,6 +1081,215 @@ def coerce_and_validate[T: BaseModel](raw: str, schema: type[T]) -> tuple[T, lis
     return validated, repairs
 
 
+def _validate_extracted_text[T: BaseModel](
+    raw_text: str,
+    schema: type[T],
+    *,
+    output_tokens: int | None,
+) -> tuple[T, list[str]]:
+    # Reasoning models that exhaust their output budget in a thinking trace return
+    # empty final text alongside a high `output_tokens` count; surface that cause
+    # explicitly instead of a generic "empty model output".
+    if not raw_text.strip() and output_tokens is not None and output_tokens > 0:
+        raise ExtractionFailed(
+            f"model_output_invalid: model returned empty final text after generating"
+            f" {output_tokens} output tokens (reasoning/thinking tokens likely"
+            f" exhausted generation before emitting JSON)",
+            raw=raw_text,
+            repairs=[],
+            truncated=True,
+        )
+    return coerce_and_validate(raw_text, schema)
+
+
+# --- Read-Only Model Check ----------------------------------------------------------
+
+
+class _ModelCheckPayload(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    record_id: int
+    tags: list[str]
+    ready: bool
+
+
+_MODEL_CHECK_SYSTEM = (
+    "Extract the structured fields from the text. "
+    "Return only a JSON object conforming strictly to the schema."
+)
+_MODEL_CHECK_PARTS: tuple[Part, ...] = (
+    Part("text", "Record 7 has two tags: alpha, beta. Status is ready."),
+)
+
+
+@dataclass(frozen=True)
+class ModelCheckResult:
+    ok: bool
+    spec: str
+    provider: str
+    model: str
+    base_url: str | None
+    is_local: bool
+    validated: bool
+    failed_at: str | None = None
+    latency_ms: int | None = None
+    latency_s: float | None = None
+    input_tokens: int | None = None
+    output_tokens: int | None = None
+    cost_usd: float | None = None
+    repairs: list[str] = field(default_factory=list)
+    error: str | None = None
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "ok": self.ok,
+            "spec": self.spec,
+            "provider": self.provider,
+            "model": self.model,
+            "base_url": self.base_url,
+            "is_local": self.is_local,
+            "validated": self.validated,
+            "failed_at": self.failed_at,
+            "latency_ms": self.latency_ms,
+            "latency_s": self.latency_s,
+            "input_tokens": self.input_tokens,
+            "output_tokens": self.output_tokens,
+            "cost_usd": self.cost_usd,
+            "repairs": list(self.repairs),
+            "error": self.error,
+        }
+
+
+def check_model(
+    spec: str,
+    *,
+    base_url: str | None = None,
+    allow_remote: bool = False,
+    timeout_s: float = 60.0,
+    transport: Transport | None = None,
+    probe_timeout_s: float = LOCAL_MODEL_PROBE_TIMEOUT_S,
+) -> ModelCheckResult:
+    """Read-only check that a model target is permitted, reachable, and returns strict JSON.
+
+    Runs the same startup validation as a stage (`validate_stage_llm`, without requiring
+    `context_tokens`), probes local servers once, then makes a single small `extract`
+    call (no retry loop) against a fixed built-in schema. Writes nothing: no workspace,
+    no `llm_cache`, and no `llm_calls` row.
+    """
+    if (
+        isinstance(timeout_s, bool)
+        or not isinstance(timeout_s, (int, float))
+        or not math.isfinite(timeout_s)
+        or timeout_s <= 0
+    ):
+        raise LLMConfigError(f"timeout must be a positive finite number, got {timeout_s!r}")
+
+    cfg: dict[str, Any] = {"model": spec, "allow_remote": bool(allow_remote)}
+    if base_url is not None:
+        cfg["base_url"] = base_url
+    target = validate_stage_llm(cfg, require_context_tokens=False)
+    assert target is not None
+
+    normalized_spec = f"{target.provider}:{target.model}"
+    active_transport = (
+        transport
+        if transport is not None
+        else (_DEFAULT_TRANSPORT if _DEFAULT_TRANSPORT is not None else PydanticAITransport())
+    )
+
+    if target.is_local and isinstance(active_transport, PydanticAITransport):
+        try:
+            probe_local_model(target, timeout_s=probe_timeout_s)
+        except LLMTransportError as exc:
+            return ModelCheckResult(
+                ok=False,
+                spec=normalized_spec,
+                provider=target.provider,
+                model=target.model,
+                base_url=target.base_url,
+                is_local=target.is_local,
+                validated=False,
+                failed_at="probe",
+                error=_scrub_secrets(str(exc)),
+            )
+
+    req = TransportRequest(
+        provider=target.provider,
+        model=target.model,
+        base_url=target.base_url,
+        system=_MODEL_CHECK_SYSTEM,
+        parts=_MODEL_CHECK_PARTS,
+        user_message=format_parts(_MODEL_CHECK_PARTS),
+        schema=_ModelCheckPayload.model_json_schema(),
+        sampling_params={},
+        timeout_s=float(timeout_s),
+    )
+
+    t0 = time.monotonic()
+    try:
+        resp = active_transport.request(req)
+        latency_ms = max(0, int((time.monotonic() - t0) * 1000))
+    except Exception as exc:
+        latency_ms = max(0, int((time.monotonic() - t0) * 1000))
+        err = exc if isinstance(exc, LLMTransportError) else _classify_transport_exception(exc)
+        return ModelCheckResult(
+            ok=False,
+            spec=normalized_spec,
+            provider=target.provider,
+            model=target.model,
+            base_url=target.base_url,
+            is_local=target.is_local,
+            validated=False,
+            failed_at="transport",
+            latency_ms=latency_ms,
+            latency_s=round(latency_ms / 1000.0, 3),
+            error=_scrub_secrets(str(err)),
+        )
+
+    raw_text = _scrub_secrets(resp.raw_text) or ""
+    latency_s = round(latency_ms / 1000.0, 3)
+    try:
+        _, repairs = _validate_extracted_text(
+            raw_text, _ModelCheckPayload, output_tokens=resp.output_tokens
+        )
+    except ExtractionFailed as exc:
+        return ModelCheckResult(
+            ok=False,
+            spec=normalized_spec,
+            provider=target.provider,
+            model=target.model,
+            base_url=target.base_url,
+            is_local=target.is_local,
+            validated=False,
+            failed_at="validation",
+            latency_ms=latency_ms,
+            latency_s=latency_s,
+            input_tokens=resp.input_tokens,
+            output_tokens=resp.output_tokens,
+            cost_usd=resp.cost_usd,
+            repairs=list(exc.repairs),
+            error=_scrub_secrets(str(exc)),
+        )
+
+    return ModelCheckResult(
+        ok=True,
+        spec=normalized_spec,
+        provider=target.provider,
+        model=target.model,
+        base_url=target.base_url,
+        is_local=target.is_local,
+        validated=True,
+        failed_at=None,
+        latency_ms=latency_ms,
+        latency_s=latency_s,
+        input_tokens=resp.input_tokens,
+        output_tokens=resp.output_tokens,
+        cost_usd=resp.cost_usd,
+        repairs=repairs,
+        error=None,
+    )
+
+
 # --- Per-Key Cache Lock -------------------------------------------------------------
 
 # Identical requests in flight (form-letter comments chunk to the same text) wait for the
@@ -1192,19 +1406,9 @@ class LlmSeam:
         call = self._prepare("extract", schema.model_json_schema(), system, parts, params)
         resp = self._fetch_or_call(call)
         try:
-            # Reasoning models that exhaust their output budget in a thinking trace return
-            # empty final text alongside a high `output_tokens` count; surface that cause
-            # explicitly instead of a generic "empty model output".
-            if not resp.raw_text.strip() and resp.output_tokens > 0:
-                raise ExtractionFailed(
-                    f"model_output_invalid: model returned empty final text after generating"
-                    f" {resp.output_tokens} output tokens (reasoning/thinking tokens likely"
-                    f" exhausted generation before emitting JSON)",
-                    raw=resp.raw_text,
-                    repairs=[],
-                    truncated=True,
-                )
-            validated, repairs = coerce_and_validate(resp.raw_text, schema)
+            validated, repairs = _validate_extracted_text(
+                resp.raw_text, schema, output_tokens=resp.output_tokens
+            )
         except ExtractionFailed as exc:
             exc.call_id = self._record_response(
                 call, resp, status="invalid", repairs_count=len(exc.repairs), error=str(exc)

@@ -35,7 +35,11 @@ Goal: complete the contract sections of the solution's `AGENTS.md` for operator 
 5. **Split deterministic vs. LLM residue**: use regex, structure, and table topology first; reserve `ctx.llm` for genuine judgment residue. Before proposing any stage that calls a model, read `## Constraints` in `docs/notes.md`:
    - **Ask, don't probe:** when a proposed stage needs a model and `## Constraints` is absent, still `**TODO:**`, or says nothing about models or data handling, ask the operator rather than scanning ports or assuming a provider.
    - **Ask, never decide:** do not recommend models, judge hardware, or classify data (personal or health information, contract or licensing terms, agency policy). Those decisions belong to the operator, who weighs data-handling limits before approving `allow_remote=True`.
-   - **Stated vs. verified:** `## Constraints` records what the operator wants and allows, not that a named server or model is currently reachable or works; treat a stated model as unverified until checked.
+   - **Stated vs. verified:** `## Constraints` records what the operator wants and allows, not that a named server or model is currently reachable or works. Before proposing any stage that calls a model, verify the stated model with the read-only check (pass `--allow-remote` only when the operator has approved a remote model):
+     ```bash
+     uv run commissure model check <provider:model> [--base-url <url>] [--allow-remote] --json
+     ```
+     Record the result (`spec`, `ok`, `latency_s`, and any failure or `repairs`) in the investigation notes under `docs/`. When usable, estimate a full run as `latency_s` times the item count (noting local models default to `workers=1`) and report that estimate alongside `## Proposed stages`. When unusable, surface the blocker before proposing model stages.
 
 ## 3. Fill the contract in `AGENTS.md` and stop
 

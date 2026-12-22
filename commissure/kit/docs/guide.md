@@ -226,6 +226,7 @@ When the outcome is written, core checks that the subject owns the item, the tex
 
 Write schemas, coercions, and extraction rules in plain Python first, and call a model only for what needs judgment. `ctx.llm.extract` and `ctx.llm.complete` are the only way a stage reaches a model.
 
+- **Check before building:** `uv run commissure model check <provider:model> [--base-url <url>] [--allow-remote] [--timeout S] [--json]` runs the same startup validation as a stage (remote refusal, required API key, local server probe) plus one small strict-schema `extract` call, reporting validation, latency, and token counts while writing nothing (`0` usable, `1` checked and unusable, `2` usage or config error).
 - **Local unless allowed:** a remote provider is refused unless the stage sets `params={"allow_remote": True}`, which the operator approves in the contract. A local model server is probed before the run starts, so a missing server fails at once with a clear message.
 - **Cached before validation:** raw responses are cached by content before the recipe's own checks run, so tightening a check later doesn't call the model again. Every call is logged with tokens, cost, latency, and status (`commissure inspect --call <id>` shows one).
 - **Tolerant in, strict out:** common formatting quirks in a response are coerced before strict validation against the schema. Transient errors retry with backoff, and repeated failures trip a circuit breaker.

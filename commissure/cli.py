@@ -5,6 +5,7 @@ Commands (in a solution folder, `--recipe` and `--workspace` default to `recipe/
     commissure new <dir> [--name NAME] [--example] [--json]
     commissure agent-kit [<dir>] [--json]
     commissure probe <path> [--json]
+    commissure model check <spec> [--base-url URL] [--allow-remote] [--timeout S] [--json]
     commissure run --step ingest --source <dir> --role <role> [--workspace W] [--json]
     commissure run --step parse [--parser default|ocr|...] [--workspace W] [--limit N] [--json]
     commissure run --step <stage> [--recipe R] [--workspace W] [--limit N] [--fresh]
@@ -21,9 +22,10 @@ Commands (in a solution folder, `--recipe` and `--workspace` default to `recipe/
 Exit codes are deterministic so OS schedulers can act on them:
 
     0  run succeeded, or was a clean noop; probe inspected at least one file;
-       inspect, search, or recon read the workspace
+       model check validated the model; inspect, search, or recon read the workspace
     1  run failed (recorded on the run row); probe found nothing, or every
-       inspectable file errored; search hit a non-usage SQLite error
+       inspectable file errored; model check found the model unusable;
+       search hit a non-usage SQLite error
     2  usage or configuration error; nothing was run
     3  workspace is locked by another process; nothing was run
 """
@@ -54,7 +56,7 @@ from commissure.ingest import (
 from commissure.inspect import _resolve_subject_keys, inspect_workspaces
 from commissure.inspect import render as render_inspect
 from commissure.limits import LimitExceeded, resolve_limits
-from commissure.llm import validate_stage_llm
+from commissure.llm import LLMConfigError, RemoteModelRefused, check_model, validate_stage_llm
 from commissure.parse import PARSERS, ParserUnavailable
 from commissure.parse.step import parse_plan
 from commissure.probe import probe_failed, probe_path
@@ -1188,6 +1190,83 @@ def sources_retire(
             f"{out['note']})"
         )
     raise typer.Exit(EXIT_OK)
+
+
+# --- model ---------------------------------------------------------------------------
+
+model_app = typer.Typer(
+    no_args_is_help=True,
+    add_completion=False,
+    help="Check a configured model without a workspace.",
+)
+app.add_typer(model_app, name="model")
+
+
+@model_app.command("check")
+def model_check(
+    spec: Annotated[
+        str,
+        typer.Argument(
+            help="Model spec as 'provider:model' (e.g. 'llamacpp:some-model', 'ollama:qwen2.5:7b')."
+        ),
+    ],
+    base_url: Annotated[
+        str | None,
+        typer.Option(
+            "--base-url",
+            help="Override the provider's base URL (e.g. http://127.0.0.1:9000/v1).",
+        ),
+    ] = None,
+    allow_remote: Annotated[
+        bool,
+        typer.Option(
+            "--allow-remote",
+            help="Permit calling a non-local model endpoint.",
+        ),
+    ] = False,
+    timeout: Annotated[
+        float,
+        typer.Option("--timeout", help="Request timeout in seconds."),
+    ] = 60.0,
+    as_json: AsJson = False,
+) -> None:
+    """Verify a model is permitted, reachable, and returns strict-schema JSON.
+
+    Writes nothing: opens no workspace, caches nothing, and records no ledger row.
+    """
+    try:
+        result = check_model(
+            spec,
+            base_url=base_url,
+            allow_remote=allow_remote,
+            timeout_s=timeout,
+        )
+    except RemoteModelRefused:
+        _fail_usage(f"remote model {spec!r} is refused unless --allow-remote is passed")
+    except LLMConfigError as exc:
+        _fail_usage(str(exc))
+
+    if as_json:
+        typer.echo(json.dumps(result.as_dict(), indent=2))
+    else:
+        typer.echo(f"{'model':>14}: {result.spec}")
+        if result.base_url:
+            typer.echo(f"{'base_url':>14}: {result.base_url}")
+        typer.echo(f"{'status':>14}: {'ok' if result.ok else f'failed ({result.failed_at})'}")
+        typer.echo(f"{'validated':>14}: {'yes' if result.validated else 'no'}")
+        if result.latency_ms is not None and result.latency_s is not None:
+            typer.echo(f"{'latency':>14}: {result.latency_s:.3f}s ({result.latency_ms} ms)")
+        if result.input_tokens is not None or result.output_tokens is not None:
+            in_tok = "?" if result.input_tokens is None else str(result.input_tokens)
+            out_tok = "?" if result.output_tokens is None else str(result.output_tokens)
+            typer.echo(f"{'tokens':>14}: {in_tok} in / {out_tok} out")
+        if result.cost_usd is not None:
+            typer.echo(f"{'cost_usd':>14}: ${result.cost_usd:.6f}")
+        if result.repairs:
+            typer.echo(f"{'repairs':>14}: {', '.join(result.repairs)}")
+        if result.error:
+            typer.echo(f"{'error':>14}: {result.error}")
+    raise typer.Exit(EXIT_OK if result.ok else EXIT_FAILED)
 
 
 # --- licenses ------------------------------------------------------------------------
