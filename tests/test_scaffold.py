@@ -38,7 +38,6 @@ EXPECTED = {
     "pyproject.toml",
     "CHANGELOG.md",
     ".claude/settings.json",
-    "docs/README.md",
     "docs/notes.md",
     "intake/README.md",
     "recipe/__init__.py",
@@ -159,6 +158,21 @@ def test_new_rejects_a_bad_name(tmp_path, bad):
     assert not (tmp_path / "x").exists()
 
 
+@pytest.mark.parametrize(
+    ("folder", "name"),
+    [("My Project (2026)", "My-Project-2026"), ("plain_name.v2", "plain_name.v2")],
+)
+def test_new_derives_a_name_from_any_folder_name(tmp_path, folder, name):
+    scaffold_solution(tmp_path / folder)
+    assert f'name = "{name}"' in (tmp_path / folder / "pyproject.toml").read_text()
+
+
+def test_new_asks_for_a_name_when_the_folder_name_has_none(tmp_path):
+    with pytest.raises(ScaffoldError, match="pass --name"):
+        scaffold_solution(tmp_path / "(...)")
+    assert not (tmp_path / "(...)").exists()
+
+
 def test_new_rejects_a_file_path(cli, tmp_path):
     f = tmp_path / "file.txt"
     f.write_text("x")
@@ -191,7 +205,7 @@ def test_scaffold_gitignore_drops_client_data_and_keeps_the_agent_kit(cli, tmp_p
     tracked = _git_add(sol)
     assert {
         "intake/README.md",
-        "docs/README.md",
+        "docs/notes.md",
         "recipe/recipe.py",
         ".claude/settings.json",
         ".agents/commissure/AGENTS.md",

@@ -2,12 +2,12 @@
 
 A Commissure solution: a project that depends on the `commissure` package (exact version in `uv.lock`). Read `.agents/commissure/AGENTS.md` first: core's rules for recipe authors apply here without exception, and this file adds to them and never overrides them.
 
-This file is the solution's contract, here a finished one: what the `investigate-solution` skill writes for a real solution and the operator approves before stage code exists. Keep it to the contract: measurements, recon output, history, and plans go in `docs/` (indexed in `docs/README.md`).
+This file is the solution's contract, here a finished one: what the `investigate-solution` skill writes for a real solution and the operator approves before stage code exists. Keep it to the contract: measurements, recon output, history, and plans go in `docs/`.
 
 ## Working here
 
 - `.agents/commissure/`: core's rules, guide (`docs/guide.md`), and skills, for the version in `.agents/commissure/VERSION`. It is core's: never edit it. `uv run commissure agent-kit` replaces it after a core upgrade.
-- `docs/README.md`: index of this solution's reference documents; read every file it names.
+- `docs/`: this solution's notes and reference documents; read every file there.
 - **This solution only.** Never edit commissure's installed code under `.venv/`. When a task needs a core change, stop and draft an upstream request (`.agents/commissure/AGENTS.md`, Boundaries).
 - **Git:** commit or push only when asked.
 

@@ -108,6 +108,8 @@ models in `schema.py` until a split is clearly needed.
 7. **Document**: short comment at any non-obvious choice, guarded by a test. Refresh
    measured counts in Acceptance gate only (thresholds stay operator-approved). Update the
    solution `README.md` stage list when commands change, keeping its "Back up" section.
+   After the first stage, replace its "Start here" section (or `**TODO:**` line, in older
+   solutions) with what the solution does, for whom, and what it delivers.
    Leave the `version` and `CHANGELOG.md` to a release (`docs/guide.md`, "Releasing").
    Raise a wrong-seeming rule with the operator; don't work around it.
 

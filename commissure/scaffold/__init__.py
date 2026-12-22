@@ -87,6 +87,25 @@ def requirement() -> str:
     return f"commissure~={Version(version('commissure')).base_version}"
 
 
+def solution_name(target: Path, name: str | None = None) -> str:
+    """The project name for `target`: `name`, checked, or one derived from the folder name."""
+    if name is None:
+        # A folder name may hold spaces and other characters a project name can't, so derive
+        # one ("My Project (2026)" -> "My-Project-2026"). An explicit name stays strict.
+        folder = target.resolve().name
+        name = re.sub(r"[^A-Za-z0-9._-]+", "-", folder).strip("._-")
+        if not NAME.match(name):
+            raise ScaffoldError(
+                f"can't make a solution name from the folder name {folder!r}: pass --name"
+            )
+    if not NAME.match(name):
+        raise ScaffoldError(
+            f"solution name {name!r} must be letters, digits, '.', '_', or '-' "
+            "(starting and ending with a letter or digit)"
+        )
+    return name
+
+
 def scaffold_solution(target: Path, name: str | None = None, kind: str = "project") -> list[Path]:
     """Write a template and the agent kit into `target`; return the files written (relative).
 
@@ -95,12 +114,7 @@ def scaffold_solution(target: Path, name: str | None = None, kind: str = "projec
     yet, and `name` must be a valid project name.
     """
     target = target.resolve()
-    name = name or target.name
-    if not NAME.match(name):
-        raise ScaffoldError(
-            f"solution name {name!r} must be letters, digits, '.', '_', or '-' "
-            "(starting and ending with a letter or digit)"
-        )
+    name = solution_name(target, name)
     if target.exists() and not target.is_dir():
         raise ScaffoldError(f"{target} exists and is not a directory")
     if kind not in TEMPLATES:

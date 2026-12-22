@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import sqlite3
 import sys
 from pathlib import Path
@@ -70,7 +71,14 @@ from commissure.recon import DEFAULT_TEXT as RECON_DEFAULT_TEXT
 from commissure.recon import recon_workspace
 from commissure.recon import render as render_recon
 from commissure.runner import reap_abandoned, run_plan
-from commissure.scaffold import KIT_DIR, ScaffoldError, kit_skills, scaffold_solution, write_kit
+from commissure.scaffold import (
+    KIT_DIR,
+    ScaffoldError,
+    kit_skills,
+    scaffold_solution,
+    solution_name,
+    write_kit,
+)
 from commissure.search import DEFAULT_LIMIT, SearchUsageError, search
 from commissure.serve import InterfaceApp, make_server
 from commissure.staleness import superseded_by
@@ -769,14 +777,15 @@ def new(
         _fail_usage(str(exc))
     report = {
         "solution": str(path.resolve()),
-        "name": name or path.resolve().name,
+        "name": solution_name(path, name),
         "created": [p.as_posix() for p in written],
     }
     if as_json:
         typer.echo(json.dumps(report, indent=2))
     else:
         typer.echo(f"created solution {report['name']} in {report['solution']}")
-        typer.echo(f"next: cd {path} && git init && uv sync, then see README.md")
+        cd = "" if path.resolve() == Path.cwd().resolve() else f"cd {shlex.quote(str(path))} && "
+        typer.echo(f"next: {cd}git init && uv sync, then see README.md")
     raise typer.Exit(EXIT_OK)
 
 

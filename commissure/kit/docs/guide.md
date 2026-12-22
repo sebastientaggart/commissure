@@ -8,8 +8,8 @@ How to build, run, review, and release a solution. The rules every solution foll
 
 A solution is its own git repository, with a `pyproject.toml` that depends on `commissure`. The work moves in steps, and the agent stops after each one for the operator to decide.
 
-0. **Try the example (no model).** Operator: `uvx commissure new demo --example && cd demo && uv sync`, then the commands in its `README.md`: four steps, then `uv run commissure serve` for the results and `/review`.
-1. **Start.** Operator: `uvx commissure new <dir>`, then `cd <dir> && git init && uv sync`. Fill in `docs/notes.md` and index reference docs in `docs/README.md`. The new recipe declares no stages and fails at startup on purpose.
+0. **Try the example (optional, no model).** Operator: `uvx commissure new demo --example && cd demo && uv sync`, then the commands in its `README.md`: four steps, then `uv run commissure serve` for the results and `/review`.
+1. **Start.** Operator: make a folder for the project and, inside it, `uvx commissure new . && git init && uv sync` (or `uvx commissure new <dir>` to create the folder). Fill in `docs/notes.md`, and put reference documents in `docs/`. The new recipe declares no stages and fails at startup on purpose.
 2. **Collect and curate.** Agent, when files must be downloaded: writes fetchers in `recipe/tools/` (section 3). Operator or subject expert: runs them or places files in `intake/<source>/`, checks the manifests, and curates before ingest.
 3. **Investigate** (skill [`investigate-solution`](../skills/investigate-solution/SKILL.md)). Agent: probes `intake/`, parses a scratch workspace in `/tmp`, runs `commissure recon`, fills in the contract sections of `AGENTS.md`, and stops. Operator: approves the contract, answers open questions, and approves thresholds and any `allow_remote=True`.
 4. **Build** (skill [`build-recipe-stage`](../skills/build-recipe-stage/SKILL.md)). Agent: builds one stage (or the `INTERFACE`) at a time in `recipe/`, runs it on a slice, adds tests it has shown can fail, updates the README's run commands, and stops. Operator or subject expert: inspects the outputs, grades random samples in `/review`, and approves the next stage.
@@ -32,7 +32,7 @@ The agent never patches a core bug or a missing feature in the solution's `.venv
   README.md       What the solution does and how to run it
   .gitignore      Excludes workspace/, intake documents, and secrets (.env)
   CHANGELOG.md    One entry per released version
-  docs/           Reference documentation and notes, indexed in docs/README.md
+  docs/           Reference documents and notes
   intake/         Input documents, one subfolder per source (local; README tracked)
   tests/          Solution tests and fixtures (uv run pytest)
   workspace/      state.db, blobs/, outputs/ (created by the first run; local)
@@ -70,7 +70,7 @@ A solution's fetcher lists only its own sources. Then:
 1. **Collect** raw files into one subfolder per source (`intake/<source>/`).
 2. **Curate** before the first ingest and after each refresh. A subject expert checks `intake/manifests/<source>.json` and moves out-of-scope or duplicate files to `intake/_excluded/<source>/`, logging each in `intake/_excluded/CURATION.md` (`YYYY-MM-DD  <source>/<file>  excluded: <reason>  (initials)`). Moving instead of deleting keeps the manifest entry, so fetchers don't download excluded files again.
 3. **Ingest** each curated subfolder on its own (`uv run commissure run --step ingest --source intake/<source> --role <role>`), never `intake/` as a whole. Re-ingesting after moving a file out records a tombstone, so outputs drop it.
-4. **Document** collection, manifest checks, curation, and processing for subject experts in the solution's `README.md`, or in a runbook in `docs/` indexed in `docs/README.md`.
+4. **Document** collection, manifest checks, curation, and processing for subject experts in the solution's `README.md`, or in a runbook in `docs/`.
 
 ### Roles
 

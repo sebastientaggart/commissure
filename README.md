@@ -52,7 +52,12 @@ Core's rules and workflow skills ship inside every solution, for any coding agen
 ## How It Works
 
 ```text
-intake/ → ingest (exact bytes, versioned) → parse (per page, readability-gated, optional local OCR, FTS5 search) → your Python stages → checked records → outputs, /review
+intake/        your files, never modified
+→ ingest       exact bytes by hash; a changed file becomes a new version
+→ parse        PDF pages checked for readability; searchable; optional local OCR
+→ your stages  the part you write: a Python function and a Pydantic model each
+→ records      schema and citations checked before each result is saved
+→ outputs      files, web pages, and /review, where a person grades a sample
 ```
 
 | You write, in Python | Commissure does |
@@ -90,13 +95,31 @@ STAGES = [
 ]
 ```
 
-Where a step needs judgment, the stage calls `ctx.llm.extract` instead of a regex, and the same span check, checkpoints, and review apply. Everything lives in one workspace folder: a SQLite file, the original files by hash, and the outputs. The details: [Under the Hood](https://github.com/sebastientaggart/commissure/blob/main/docs/why-commissure.md#under-the-hood).
+Where a step needs judgment, the stage calls `ctx.llm.extract` instead of a regex, and the same span check, checkpoints, and review apply.
+
+What's fixed, and what's yours to choose:
+
+- **Always on:** exact-byte storage with every version kept, a readability check on every PDF page, strict schemas, every citation checked before it's saved, an outcome recorded for every item (including the ones set aside), and an append-only verdict log.
+- **Use what you want:** local OCR (Tesseract), model calls, full-text search, entity and edge tables for graphs, a local web interface with the review page, offline HTML reports, and Word templates.
+- **Add what you need:** your stages, any Python library the job needs, fetchers that fill `intake/`, and your own deliverables (HTML, CSV, XLSX, DOCX).
+
+Everything lives in one workspace folder: a SQLite file, the original files by hash, and the outputs. When the work ends, that folder is a self-contained archive. The details: [Under the Hood](https://github.com/sebastientaggart/commissure/blob/main/docs/why-commissure.md#under-the-hood).
 
 ## Getting Started
 
-Requires [`uv`](https://docs.astral.sh/uv/) (`brew install uv`, or `curl -LsSf https://astral.sh/uv/install.sh | sh`).
+Requires [`uv`](https://docs.astral.sh/uv/) (`brew install uv`, or `curl -LsSf https://astral.sh/uv/install.sh | sh`). Prefer to see one working first? [Try the example](#try-the-example).
 
-**Try the example (2 minutes).** A working solution over 23 fictional public comments, with no LLM: positions and topics, each pointing at the words it rests on, a scan set aside, and a review page.
+Make a folder for your project, then from inside it:
+
+```sh
+uvx commissure new . && git init && uv sync
+```
+
+`git init` keeps a local history, so your agent's changes can be undone; it needs no account. Put documents in `intake/<batch>/`, describe the job in `docs/notes.md`, and open your coding agent in the folder. Core's rules and workflow skills are already there, so your agent profiles your files, drafts a contract for your approval, and builds tested stages one at a time. The lifecycle, step by step: the [Solution Guide](https://github.com/sebastientaggart/commissure/blob/main/commissure/kit/docs/guide.md#1-the-lifecycle).
+
+## Try the Example
+
+A working solution over 23 fictional public comments, with no LLM: positions and topics, each pointing at the words it rests on, a scan set aside, and a review page. About two minutes:
 
 ```sh
 uvx commissure new demo --example && cd demo && uv sync
@@ -109,23 +132,16 @@ uv run commissure serve      # open the results, and /review to grade a random s
 
 Run `uv run commissure inspect --only-errors` to see what was set aside and why, or `uv run commissure search "Sunday"` to search the full text.
 
-**Start your own (5 more minutes).**
-
-```sh
-uvx commissure new my-solution && cd my-solution && git init && uv sync
-```
-
-Put documents in `intake/<batch>/`, describe the job in `docs/notes.md`, and open your coding agent in the folder. Core's rules and workflow skills are already there, so your agent profiles your files, drafts a contract for your approval, and builds tested stages one at a time. The lifecycle, step by step: the [Solution Guide](https://github.com/sebastientaggart/commissure/blob/main/commissure/kit/docs/guide.md#1-the-lifecycle).
-
 ## Small on Purpose
 
-One machine, one SQLite file, and security from controls you already operate. The operating system schedules runs, your network decides which models are reachable, a reverse proxy handles login and TLS, and pull requests and CI handle deployment. That leaves less code to audit, and no vendor sees your documents. So it isn't:
+One machine, one SQLite file, and security from controls you already operate. The operating system schedules runs, your network decides which models are reachable, a reverse proxy handles login and TLS, and pull requests and CI handle deployment. That leaves less code to audit, and Commissure adds no vendor that sees your documents: a remote model is refused unless you approve it. Your coding agent does read them while it builds, so choose it as you would any other tool that handles them. So it isn't:
 
 - **Hosted SaaS:** It runs on the machine you install it on; unattended runs use the OS scheduler.
 - **A multi-user server:** `commissure serve` is one solution for one person on their own machine, with no login. Sharing it across people or solutions is your own infrastructure's job.
 - **Unsupervised decision AI:** It produces cited evidence for people to judge, never decisions on its own.
 - **No-code:** Building a solution takes someone who knows the work, directing a coding agent. Running one doesn't.
 - **Chat over documents or bulk form extraction:** Other tools do those well. Commissure is for findings someone will have to defend.
+- **For a handful of documents:** If a person can check every result by hand, a script is enough. Commissure pays off when they can't, whether that's thousands of files or one document too large to read closely.
 
 ---
 

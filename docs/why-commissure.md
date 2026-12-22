@@ -4,6 +4,27 @@ A coding agent can turn a folder of PDFs, Word files, and spreadsheets into find
 
 Commissure answers both. The agent writes the part specific to your job: what to extract, how to judge it, what to deliver. Commissure checks every citation, measures the error rate, keeps every version, and stays small enough to audit.
 
+What happens to a document:
+
+```mermaid
+flowchart TB
+    accTitle: What happens to a document
+    accDescr: Documents are kept as received and read page by page. Your steps turn each one into findings that cite a page and passage, or set it aside with a reason. A person grades a random sample of the findings, which gives the error rate the report carries and shows which step to fix and rerun.
+
+    docs["Your documents<br/>kept exactly as received"]
+    read["Read every page<br/>unreadable ones are flagged"]
+    steps["Run your steps<br/>rules, search, and a model<br/>where a step needs judgment"]
+    findings["Findings<br/>each cites its page and passage,<br/>checked before it is saved"]
+    aside["Set aside with a reason<br/>never dropped or guessed"]
+    grade["A person grades a random sample<br/>beside the originals"]
+    report["Summary, dashboard, or report<br/>with its error rate"]
+
+    docs --> read --> steps --> findings --> grade
+    grade -- "error rate" --> report
+    steps -.-> aside
+    grade -. "fix the step, rerun" .-> steps
+```
+
 You can check every claim on this page in the example solution (`uvx commissure new demo --example`) or with the command named beside it.
 
 ## 1. Every Result Shows Its Source
@@ -90,6 +111,42 @@ Every solution follows the same rules, layout, and review loop, so one team's so
 ## Under the Hood
 
 Commissure is a Python package and command-line tool. You write a recipe: Python functions and Pydantic models, one per step. Core runs them over your documents and records everything in one local workspace, with no server, external database, or queue.
+
+What you write, what core does, and where the two meet (thick borders are yours):
+
+```mermaid
+flowchart TB
+    accTitle: What you write, what core does, and where the two meet
+    accDescr: Core ingests and parses your files, then its runner calls each stage in your recipe. Each result goes back through core's checks before it is saved, and from there to review and to your web pages. A stage reaches a model only through ctx.llm. Core records everything in the workspace folder.
+
+    subgraph core ["Commissure core"]
+        ingest["ingest<br/>exact bytes, every version"]
+        parse["parse<br/>text per page, readability check,<br/>optional local OCR"]
+        runner["runner<br/>checkpoints, resumes,<br/>records every outcome"]
+        save["checks on save<br/>strict schema, every citation"]
+        review["review<br/>samples, verdicts, error rates"]
+        serve["serve<br/>your web pages and /review"]
+        llm["ctx.llm<br/>the one model channel,<br/>cached and logged"]
+    end
+
+    intake["Your files<br/>intake/"]:::yours
+    workspace[("workspace/<br/>everything core records:<br/>state.db, blobs/, outputs/")]
+    recipe["Your recipe<br/>a function and a Pydantic model<br/>per stage, importing only<br/>commissure.api"]:::yours
+    model["Model<br/>local by default,<br/>remote only when approved"]
+
+    ingest -- "reads, never modifies" --> intake
+    ingest --> parse --> runner
+    runner -- "calls each stage" --> recipe
+    recipe -- "returns a typed result" --> save
+    save --> review
+    save --> serve
+    recipe -- "asks through" --> llm --> model
+    core --> workspace
+
+    classDef yours stroke-width:3px
+```
+
+The read-only commands (`probe`, `inspect`, `search`, `recon`) are left out: they only look. The same path as commands, and what each one stores:
 
 ```text
 intake/<batch>/            your files, never modified

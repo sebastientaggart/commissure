@@ -1,6 +1,14 @@
 # __SOLUTION_NAME__
 
-> **TODO:** what this solution does, for whom, and what it delivers. Created __DATE__ by `commissure new`; no stages are defined yet.
+## Start here
+
+This solution was created __DATE__ by `commissure new` and does nothing yet. To build it:
+
+1. **Add documents** to `intake/<batch>/`. `intake/README.md` says what goes there and what goes in `docs/` instead.
+2. **Describe the job** in `docs/notes.md`: what it should do, for whom, and what it should deliver. Unknowns are fine: list them under Open questions.
+3. **Open your coding agent in this folder** and ask it to investigate, for example: `Investigate this solution: follow .agents/commissure/skills/investigate-solution/SKILL.md.` It reads your notes, profiles your documents, drafts a contract in `AGENTS.md` for your approval, and stops. Then it builds one stage at a time, stopping after each for you to check.
+
+The rest of this file is for whoever runs the solution later. Your agent fills it in as it builds, and replaces this section with what the solution does, for whom, and what it delivers.
 
 A [Commissure](https://github.com/sebastientaggart/commissure) solution. Everything runs on this machine; input documents in `intake/` and results in `workspace/` never leave it and are never committed.
 
@@ -60,7 +68,7 @@ More (a full workspace backup, continuous copies, a text record of verdicts in g
 AGENTS.md, CLAUDE.md   the solution's contract for coding agents (core's rules are in .agents/commissure/)
 recipe/                the code: stages, schemas, interface
 tests/                 tests and small synthetic fixtures (uv run pytest)
-docs/                  reference documents and operator notes, indexed in docs/README.md
+docs/                  reference documents and operator notes
 intake/                input documents (local; only intake/README.md is tracked)
 workspace/             state.db, blobs/, outputs/ (created by the first run; local)
 CHANGELOG.md           one entry per released version
