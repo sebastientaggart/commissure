@@ -153,11 +153,17 @@ def test_config_and_usage_errors_exit_2_without_calling_transport(cli, tmp_path,
         assert "--allow-remote" in res.stderr
         assert transport.hits == 0
 
-    # Non-positive or non-finite timeout.
+    # Non-positive or non-finite timeout, and blank base_url.
     for bad_timeout in ("0", "-1", "nan", "inf"):
         with use_transport(transport):
             res = cli("model", "check", "ollama:qwen2.5:7b", "--timeout", bad_timeout)
         assert res.exit_code == EXIT_USAGE, (bad_timeout, res.output)
+        assert transport.hits == 0
+
+    for bad_url in ("", "   "):
+        with use_transport(transport):
+            res = cli("model", "check", "ollama:qwen2.5:7b", "--base-url", bad_url)
+        assert res.exit_code == EXIT_USAGE, (bad_url, res.output)
         assert transport.hits == 0
 
     assert list(tmp_path.iterdir()) == []
@@ -401,6 +407,21 @@ def test_read_only_inside_solution_dir_and_human_output(cli, tmp_path, monkeypat
     after = sorted(p.relative_to(sol).as_posix() for p in sol.rglob("*"))
     assert after == before
     assert not (sol / "workspace").exists()
+
+
+def test_check_model_caps_local_probe_timeout_to_request_timeout(monkeypatch):
+    import commissure.llm as llm
+
+    seen_timeouts: list[float] = []
+
+    def fake_probe(target, *, timeout_s=llm.LOCAL_MODEL_PROBE_TIMEOUT_S, urlopen=None):
+        seen_timeouts.append(timeout_s)
+        raise LLMTransportError("dead", transient=False)
+
+    monkeypatch.setattr(llm, "probe_local_model", fake_probe)
+    result = llm.check_model("llamacpp:m", base_url="http://127.0.0.1:9000/v1", timeout_s=0.5)
+    assert result.ok is False and result.failed_at == "probe"
+    assert seen_timeouts == [0.5]
 
 
 def test_investigate_skill_and_guide_document_model_check():

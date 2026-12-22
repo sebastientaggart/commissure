@@ -125,6 +125,15 @@ STAGES = [
         needs=("extract_draft", "extract_authority"),
     ),
     Stage(
+        "compare_all_roles_with_text",
+        compare_run,
+        schema=Comparison,
+        subject="run",
+        roles=None,
+        text="default",
+        needs=("extract_draft", "extract_authority"),
+    ),
+    Stage(
         "compare_by_prefix",
         compare_group,
         schema=Comparison,
@@ -185,13 +194,18 @@ def test_cross_role_run_and_group_stages_join_with_checked_evidence_and_stalenes
     assert cmp_payload["excluded_locators"] == ["c-bad.json"]
     assert len(cmp_payload["evidence"]) == 4
 
-    # 2. When roles=None and text=None, unrelated third role ("notes") is excluded cleanly.
+    # 2. When roles=None, unrelated third role ("notes") is excluded (with or without text=).
     all_rep = pipe.stage("compare_all_roles")
     assert all_rep.exit_code == 0, all_rep
     all_payload = pipe.records("compare_all_roles")["run"].payload
     assert all_payload["matched"] == ["alpha"]
     assert all_payload["mismatched"] == ["beta"]
     assert all_payload["excluded_locators"] == ["c-bad.json", "n-note.json"]
+
+    all_text_rep = pipe.stage("compare_all_roles_with_text")
+    assert all_text_rep.exit_code == 0, all_text_rep
+    all_text_payload = pipe.records("compare_all_roles_with_text")["run"].payload
+    assert all_text_payload["excluded_locators"] == ["c-bad.json", "n-note.json"]
 
     # 3. Group stage joins matching items across both roles by group_by key.
     grp_rep = pipe.stage("compare_by_prefix")
@@ -221,3 +235,36 @@ def test_cross_role_run_and_group_stages_join_with_checked_evidence_and_stalenes
     updated = pipe.records("compare")["run"].payload
     assert updated["matched"] == ["alpha", "beta"]
     assert updated["mismatched"] == []
+
+
+def test_serve_step_status_unblocks_cross_role_stage_when_other_role_has_no_items(tmp_path):
+    """In `commissure serve`, a cross-role stage is not blocked on a role-restricted upstream
+    stage whose role has zero ingested items in scope."""
+    from commissure.recipes import load_recipe
+    from commissure.serve import build_view
+
+    recipe_dir = tmp_path / "recipe"
+    _write_cross_role_recipe(recipe_dir)
+    drafts = tmp_path / "drafts"
+    auths = tmp_path / "authorities"
+    drafts.mkdir()
+    auths.mkdir()
+    (drafts / "a-draft.json").write_text(
+        json.dumps({"key": "alpha", "value": 10}), encoding="utf-8"
+    )
+
+    pipe = Pipeline(tmp_path / "workspace", recipe_dir)
+    assert pipe.ingest(drafts, role="draft").exit_code == 0
+    assert pipe.parse().exit_code == 0
+    assert pipe.stage("extract_draft").exit_code == 0
+
+    recipe = load_recipe(recipe_dir)
+    steps = {s.key: s for s in build_view(pipe.workspace, recipe, "tok").steps}
+    assert steps["compare"].status == "not_run", steps["compare"]
+
+    # Once an authority item is ingested (before extract_authority runs), compare IS blocked on it.
+    (auths / "a-auth.json").write_text(json.dumps({"key": "alpha", "value": 10}), encoding="utf-8")
+    assert pipe.ingest(auths, role="authority").exit_code == 0
+    steps_after = {s.key: s for s in build_view(pipe.workspace, recipe, "tok").steps}
+    assert steps_after["compare"].status == "blocked"
+    assert "extract_authority" in steps_after["compare"].summary

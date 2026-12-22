@@ -48,9 +48,11 @@ def text_stats(text: str) -> dict[str, Any]:
     crlf = text.count("\r\n")
     lf = text.count("\n") - crlf
     cr = text.count("\r") - crlf
+    # Count lines strictly by CRLF/LF/CR so form feeds (`\f`) stay aligned with `line_endings`.
+    lines = crlf + lf + cr + (1 if text and not text.endswith(("\n", "\r")) else 0)
     return {
         "chars": len(text),
-        "lines": len(text.splitlines()),
+        "lines": lines,
         "line_endings": {"crlf": crlf, "lf": lf, "cr": cr},
         **text_quality_counts(text),
     }

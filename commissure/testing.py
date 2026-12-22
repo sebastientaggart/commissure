@@ -364,6 +364,8 @@ class Pipeline:
         if not isinstance(path, str) or not path.startswith("/"):
             raise ValueError(f"path must start with '/', got {path!r}")
         split = urllib.parse.urlsplit(path)
+        if split.scheme or split.netloc:
+            raise ValueError(f"path must be a relative path without host or scheme, got {path!r}")
         pairs = urllib.parse.parse_qsl(split.query, keep_blank_values=True)
         if query:
             for key, value in query.items():

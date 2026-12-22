@@ -133,14 +133,17 @@ def test_empty_and_whitespace_only_files_are_quarantined_and_flagged(tmp_path):
 
 
 def test_replacement_and_control_chars_diagnostics_and_form_feed_allowance(tmp_path):
-    # Form feed (`\f`, standard `pdftotext` page break) is allowed without warning.
+    # Form feed (`\f`, standard `pdftotext` page break) is allowed without warning
+    # and does not inflate line counts relative to `line_endings`.
     ff = tmp_path / "pdftotext.txt"
     ff.write_bytes(b"Page one.\n\x0cPage two.\n")
     ff_doc = parse_text(ff)
     assert ff_doc.text == "Page one.\n\x0cPage two.\n"
     assert ff_doc.metadata["control_chars"] == 0
+    assert ff_doc.metadata["lines"] == 2
     assert judge_doc(ff_doc).outcome == "valid"
     assert probe_text(ff)["flags"] == []
+    assert probe_text(ff)["lines"] == 2
 
     # Literal U+FFFD in valid UTF-8 warns with replacement_chars.
     fffd = tmp_path / "mangled.txt"

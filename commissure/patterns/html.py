@@ -9,6 +9,8 @@ cannot inject markup or trip ``page_external_resource_count``.
 
 from __future__ import annotations
 
+import math
+import urllib.parse
 from collections.abc import Iterable, Mapping
 from html import escape
 from typing import Any
@@ -19,6 +21,14 @@ from commissure.evidence import Evidence
 def _inert(text: str) -> str:
     """Escape HTML and encode `(` and `@` so corpus text cannot trip the offline URL guard."""
     return escape(text, quote=True).replace("(", "&#40;").replace("@", "&#64;")
+
+
+def _safe_href(url: str) -> str:
+    """Validate that `url` is relative or http(s), then HTML-escape it for an `href` attribute."""
+    scheme = urllib.parse.urlsplit(url.strip()).scheme.lower()
+    if scheme and scheme not in ("http", "https"):
+        raise ValueError(f"unsupported URL scheme {scheme!r} in {url!r}")
+    return escape(url, quote=True)
 
 
 def quote_html(
@@ -35,7 +45,7 @@ def quote_html(
     locator = evidence.locator or f"item version {evidence.item_version_id}"
     page = f", page {evidence.page}" if evidence.page is not None else ""
     where_text = _inert(f"{locator}{page}")
-    where_inner = f'<a href="{escape(url, quote=True)}">{where_text}</a>' if url else where_text
+    where_inner = f'<a href="{_safe_href(url)}">{where_text}</a>' if url else where_text
     where_html = f'<small class="muted">{where_inner}</small>'
 
     ocr_html = ""
@@ -72,12 +82,20 @@ def bar_list(
             label, value, display = entry
         else:
             raise ValueError(f"expected (label, value) or (label, value, display), got {entry!r}")
-        rows.append((str(label), float(value), str(display)))
+        num = float(value)
+        if not math.isfinite(num):
+            raise ValueError(f"bar_list value must be finite, got {value!r}")
+        rows.append((str(label), num, str(display)))
 
     if not rows:
         return f'<p class="muted">{_inert(empty)}</p>' if empty else ""
 
-    top = float(max_value) if max_value is not None else max((v for _, v, _ in rows), default=0.0)
+    if max_value is not None:
+        top = float(max_value)
+        if not math.isfinite(top):
+            raise ValueError(f"max_value must be finite, got {max_value!r}")
+    else:
+        top = max((v for _, v, _ in rows), default=0.0)
     parts: list[str] = []
     for label, value, display in rows:
         pct = 0.0 if top <= 0 or value <= 0 else min(100.0, 100.0 * value / top)
@@ -122,7 +140,11 @@ def review_summary_html(
         for s in shown_samples:
             check_id = _inert(str(s.get("check_id", "")))
             seed = s.get("seed")
-            seed_html = f' <small class="muted">seed {seed}</small>' if seed is not None else ""
+            seed_html = (
+                f' <small class="muted">seed {_inert(str(seed))}</small>'
+                if seed is not None
+                else ""
+            )
             question = _inert(str(s.get("question", "")))
             n = int(s.get("n") or 0)
             pop = int(s.get("population") or 0)
@@ -188,7 +210,7 @@ def review_summary_html(
         parts.append(f'<p class="muted">Spot checks (not rated):</p><ul>{spot_items}</ul>')
 
     if review_url:
-        href = escape(review_url, quote=True)
+        href = _safe_href(review_url)
         parts.append(
             f'<p class="muted">Grade samples against the originals at '
             f'<a href="{href}">{_inert(review_url)}</a>.</p>'

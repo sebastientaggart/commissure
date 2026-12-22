@@ -1186,7 +1186,9 @@ def check_model(
 
     cfg: dict[str, Any] = {"model": spec, "allow_remote": bool(allow_remote)}
     if base_url is not None:
-        cfg["base_url"] = base_url
+        if not isinstance(base_url, str) or not base_url.strip():
+            raise LLMConfigError("base_url must be a non-empty URL string")
+        cfg["base_url"] = base_url.strip()
     target = validate_stage_llm(cfg, require_context_tokens=False)
     assert target is not None
 
@@ -1199,7 +1201,7 @@ def check_model(
 
     if target.is_local and isinstance(active_transport, PydanticAITransport):
         try:
-            probe_local_model(target, timeout_s=probe_timeout_s)
+            probe_local_model(target, timeout_s=min(probe_timeout_s, float(timeout_s)))
         except LLMTransportError as exc:
             return ModelCheckResult(
                 ok=False,

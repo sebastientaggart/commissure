@@ -772,16 +772,16 @@ def report(conn: sqlite3.Connection, recipe: Recipe | None = None) -> dict[str, 
     return {"samples": samples, "spot_checks": spot_checks}
 
 
-def client_summary(conn: sqlite3.Connection) -> dict[str, Any]:
+def client_summary(conn: sqlite3.Connection, recipe: Recipe | None = None) -> dict[str, Any]:
     """The review snapshot a deliverable may publish: report fields, reviewers, and lines.
 
     Frozen at plan time into a stage's input fingerprint when `reads_review=True`. Notes
     stay out; they are not published. An empty review has no lines and invents no rate.
     Each sample keeps `snapshot` (`report`); lines are written for every sample, so a
     recipe that should not publish a superseded sample's rate filters on
-    `snapshot["status"]` itself.
+    `snapshot["status"]` itself. Code is compared with `recipe` when given.
     """
-    rep = report(conn)
+    rep = report(conn, recipe)
     samples = []
     for s in rep["samples"]:
         reviewers = [

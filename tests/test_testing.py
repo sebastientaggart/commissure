@@ -243,6 +243,8 @@ def test_pipeline_render_reads_interface_without_server_or_writes(tmp_path):
         no_ui.render("/")
     with pytest.raises(ValueError, match="must start with '/'"):
         run.render("no-leading-slash")
+    with pytest.raises(ValueError, match="relative path"):
+        run.render("//evil.example/foo")
 
 
 def test_pipeline_render_supports_query_and_enforces_external_resource_guard(tmp_path):

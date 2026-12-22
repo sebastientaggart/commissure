@@ -643,13 +643,13 @@ def _items(
             # A group or run stage may join item stages declared for different roles
             # (e.g. `needs=("extract_draft", "extract_authority")`). Require each item
             # need only on items whose role that upstream stage covers; exclude items
-            # whose role matches no need when this stage reads no text of its own.
+            # whose role matches no item need.
             applicable_needs = [
                 n
                 for n in item_needs
                 if recipe.stages[n].roles is None or r["role"] in recipe.stages[n].roles
             ]
-            if reason is None and item_needs and not applicable_needs and stage.text is None:
+            if reason is None and item_needs and not applicable_needs:
                 reason = "upstream_missing"
         for need in applicable_needs:
             rec = records[need].get(key)

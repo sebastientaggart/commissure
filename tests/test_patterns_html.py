@@ -46,6 +46,9 @@ def test_quote_html_handles_spans_pages_whole_items_links_ocr_and_escaping():
     whole_ev = Evidence(kind="whole", item_version_id=9, locator=None)
     assert "item version 9" in quote_html(whole_ev)
 
+    with pytest.raises(ValueError, match="URL scheme"):
+        quote_html(span_ev, url="javascript:alert(1)")
+
 
 def test_bar_list_scales_escapes_and_handles_empty_or_zero():
     html = bar_list([("Budget <1>", 20), ("Noise", 10, "10 (33%)"), ("Zero", 0)])
@@ -72,6 +75,10 @@ def test_bar_list_scales_escapes_and_handles_empty_or_zero():
 
     with pytest.raises(ValueError, match="expected"):
         bar_list([("bad",)])  # type: ignore[list-item]
+    with pytest.raises(ValueError, match="finite"):
+        bar_list([("bad", float("nan"))])
+    with pytest.raises(ValueError, match="finite"):
+        bar_list([("ok", 1)], max_value=float("inf"))
 
 
 def test_review_summary_html_rates_empty_superseded_and_spot_checks():
@@ -156,3 +163,15 @@ def test_review_summary_html_rates_empty_superseded_and_spot_checks():
     only_sup = review_summary_html({"samples": [report["samples"][2]], "spot_checks": []})
     assert "No current review samples" in only_sup
     assert "1 superseded" in only_sup
+
+    # Untrusted seed strings are escaped, and unsafe review_url schemes are rejected.
+    weird_seed = review_summary_html(
+        {
+            "samples": [{**report["samples"][0], "seed": "<script>x()</script>"}],
+            "spot_checks": [],
+        }
+    )
+    assert "<script>" not in weird_seed
+    assert "&lt;script&gt;x&#40;)&lt;/script&gt;" in weird_seed
+    with pytest.raises(ValueError, match="URL scheme"):
+        review_summary_html({"samples": [], "spot_checks": []}, review_url="javascript:alert(1)")

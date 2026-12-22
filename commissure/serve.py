@@ -258,6 +258,7 @@ class InterfaceView(_CurrentQueries):
     # other render (after an action, a poll swap): state a recipe needs must not live here.
     query: Mapping[str, str] = field(default_factory=lambda: MappingProxyType({}))
     _recipe_name: str = field(repr=False, default="")
+    _recipe: Recipe | None = field(repr=False, default=None)
     _records_by_stage: Mapping[str, tuple[RecordInfo, ...]] = field(
         default_factory=dict, repr=False
     )
@@ -297,7 +298,7 @@ class InterfaceView(_CurrentQueries):
             return {"samples": [], "spot_checks": [], "lines": []}
         conn = _open_current(db_path)
         try:
-            return review.client_summary(conn)
+            return review.client_summary(conn, self._recipe)
         finally:
             conn.close()
 
@@ -910,7 +911,18 @@ def _compute_stage_status(
         uses_llm=bool(stage.params.get("model")),
     )
 
-    missing_needs = [n for n in stage.needs if usable_record_counts.get(n, 0) == 0]
+    scope_roles = {ci["role"] for ci in scope_items}
+    missing_needs = [
+        n
+        for n in stage.needs
+        if usable_record_counts.get(n, 0) == 0
+        and (
+            stage.subject == "item"
+            or recipe.stages[n].subject != "item"
+            or recipe.stages[n].roles is None
+            or bool(scope_roles & set(recipe.stages[n].roles))
+        )
+    ]
     if scope_items and missing_needs:
         return mk(status="blocked", summary=f"Run {', '.join(missing_needs)} first"), recs
 
@@ -1043,6 +1055,7 @@ def build_view(
             busy=busy,
             interrupted_step=None,
             _recipe_name=recipe.name,
+            _recipe=recipe,
             _records_by_stage=MappingProxyType({}),
         )
 
@@ -1235,6 +1248,7 @@ def build_view(
             busy=busy,
             interrupted_step=interrupted_step,
             _recipe_name=recipe.name,
+            _recipe=recipe,
             _records_by_stage=MappingProxyType(records_by_stage),
         )
     finally:

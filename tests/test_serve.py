@@ -1527,4 +1527,28 @@ INTERFACE = Interface(title="Fallback & Review UI", render=render_ui)
     assert len(rep["samples"]) == 1
     assert rep["samples"][0]["correct"] == 1
     assert rep["samples"][0]["rate"] == 0.0
+    assert rep["samples"][0]["snapshot"]["status"] == "current"
     assert "<p id='samples'>1</p>" in pipe.render("/")
+
+    # Editing stage code on disk makes view.review_report() mark the sample stale (like /review).
+    recipe_file = recipe_dir / "recipe.py"
+    recipe_file.write_text(
+        recipe_file.read_text(encoding="utf-8").replace(
+            'data = json.loads(item.text or "{}")',
+            'data = json.loads(item.text or "{}")  # edited',
+        ),
+        encoding="utf-8",
+    )
+    stale_view = build_view(pipe.workspace, load_recipe(recipe_dir), "tok")
+    stale_rep = stale_view.review_report()
+    assert stale_rep["samples"][0]["snapshot"]["status"] == "stale"
+    assert "code" in stale_rep["samples"][0]["snapshot"]["stale_causes"]
+    # Without passing the loaded recipe, client_summary only sees the registered DB fingerprint.
+    from commissure import review
+    from commissure.workspace import connect_readonly
+
+    conn = connect_readonly(pipe.workspace / "state.db")
+    try:
+        assert review.client_summary(conn)["samples"][0]["snapshot"]["status"] == "current"
+    finally:
+        conn.close()
