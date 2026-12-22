@@ -1379,3 +1379,152 @@ INTERFACE = Interface(title="Query Console", render=render_ui, actions={"noop": 
         # Escaped on the way out: a query string is untrusted input.
         _, _, body = _http_request(f"{base_url}/?q=%3Cscript%3E")
         assert "q=[&lt;script&gt;]" in body.decode("utf-8")
+
+
+def test_interface_view_original_url_fallback_filter_and_review_report(tmp_path):
+    """`InterfaceView.original_url` routes every type via core's review routes, `view.records`
+    excludes fallback records by default (`include_fallback=True` includes them with `.fallback`),
+    and `view.review_report()` returns the same summary shape as `ctx.review_report()`."""
+    from commissure.api import Evidence
+    from commissure.serve import build_view
+    from commissure.testing import Pipeline
+
+    sol = tmp_path / "solution"
+    recipe_dir = sol / "recipe"
+    recipe_dir.mkdir(parents=True)
+    (recipe_dir / "recipe.py").write_text(
+        """from __future__ import annotations
+
+import json
+from pydantic import BaseModel, ConfigDict
+
+from commissure.api import (
+    Check,
+    Diagnostic,
+    Evidence,
+    Interface,
+    InterfaceView,
+    Item,
+    RecordEnvelope,
+    RunContext,
+    Stage,
+)
+
+
+class Amount(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    name: str
+    value: int
+    evidence: Evidence
+
+
+def extract(ctx: RunContext, item: Item) -> Amount | RecordEnvelope[Amount]:
+    data = json.loads(item.text or "{}")
+    if data["value"] < 0:
+        return RecordEnvelope.quarantined(
+            "negative_value",
+            Diagnostic(code="negative_value", message="negative"),
+        )
+    return Amount(
+        name=data["name"],
+        value=data["value"],
+        evidence=Evidence.whole_item(item, kind="record"),
+    )
+
+
+def render_ui(view: InterfaceView) -> str:
+    cur = sorted(r.payload.name for r in view.records("extract"))
+    all_recs = sorted(
+        (r.payload.name, r.fallback) for r in view.records("extract", include_fallback=True)
+    )
+    urls = [view.original_url(r.payload.evidence) for r in view.records("extract")]
+    rep = view.review_report()
+    return (
+        f"<p id='cur'>{','.join(cur)}</p>"
+        f"<p id='all'>{all_recs!r}</p>"
+        f"<p id='urls'>{','.join(urls)}</p>"
+        f"<p id='samples'>{len(rep['samples'])}</p>"
+    )
+
+
+STAGES = [
+    Stage(
+        "extract",
+        extract,
+        schema=Amount,
+        text="default",
+        checks=(Check("/value", "Does the amount match the file?"),),
+    )
+]
+INTERFACE = Interface(title="Fallback & Review UI", render=render_ui)
+""",
+        encoding="utf-8",
+    )
+
+    src = tmp_path / "src"
+    src.mkdir()
+    (src / "good.json").write_text(json.dumps({"name": "good", "value": 10}), encoding="utf-8")
+    (src / "flaky.json").write_text(json.dumps({"name": "flaky", "value": 5}), encoding="utf-8")
+
+    pipe = Pipeline(tmp_path / "workspace", recipe_dir, reviewer="alice")
+    # Uninitialized workspace returns an empty review report cleanly.
+    assert "<p id='samples'>0</p>" in pipe.render("/")
+
+    assert pipe.ingest(src).exit_code == 0
+    assert pipe.parse().exit_code == 0
+    assert pipe.stage("extract").exit_code == 0
+
+    first_html = pipe.render("/")
+    assert "<p id='cur'>flaky,good</p>" in first_html
+    assert "/review/tree/" in first_html
+
+    # Update flaky.json so run 2 quarantines it; current_records retains the run-1 fallback.
+    (src / "flaky.json").write_text(json.dumps({"name": "flaky", "value": -1}), encoding="utf-8")
+    assert pipe.ingest(src).exit_code == 0
+    assert pipe.parse().exit_code == 0
+    assert pipe.stage("extract").exit_code == 0
+
+    # Default view.records("extract") excludes the fallback; include_fallback=True exposes it.
+    loaded = load_recipe(recipe_dir)
+    view = build_view(pipe.workspace, loaded, "tok")
+    default_recs = view.records("extract")
+    all_recs = view.records("extract", include_fallback=True)
+    assert [r.payload.name for r in default_recs] == ["good"]
+    assert all(not r.fallback for r in default_recs)
+    assert sorted((r.payload.name, r.fallback) for r in all_recs) == [
+        ("flaky", True),
+        ("good", False),
+    ]
+
+    # Verify original_url routing across HTML, HTM, JSON, PDF (+page), and plain text.
+    assert (
+        view.original_url(Evidence(kind="k", item_version_id=1, locator="a.html"))
+        == "/review/html/1"
+    )
+    assert (
+        view.original_url(Evidence(kind="k", item_version_id=2, locator="a.HTM"))
+        == "/review/html/2"
+    )
+    assert (
+        view.original_url(Evidence(kind="k", item_version_id=3, locator="a.json"))
+        == "/review/tree/3"
+    )
+    assert (
+        view.original_url(Evidence(kind="k", item_version_id=4, locator="a.pdf", page=3))
+        == "/review/original/4#page=3"
+    )
+    assert (
+        view.original_url(Evidence(kind="k", item_version_id=5, locator="a.txt"))
+        == "/review/original/5"
+    )
+
+    # Sampling and recording a verdict surfaces through view.review_report().
+    sample = pipe.review("sample", "--check", "extract:/value", "--n", "1", "--seed", "1")
+    assert sample.exit_code == 0, sample
+    nxt = pipe.review("next")
+    assert pipe.review("record", str(nxt["instance"]["instance_id"]), "correct").exit_code == 0
+    rep = view.review_report()
+    assert len(rep["samples"]) == 1
+    assert rep["samples"][0]["correct"] == 1
+    assert rep["samples"][0]["rate"] == 0.0
+    assert "<p id='samples'>1</p>" in pipe.render("/")

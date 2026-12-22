@@ -7,6 +7,7 @@ the change is either a fix (update the counts and the contract together) or a re
 from pathlib import Path
 
 import pytest
+from commissure.api import page_external_resource_count
 from commissure.testing import Pipeline
 
 from recipe.extract import PHRASES
@@ -72,3 +73,36 @@ def test_every_position_rests_on_a_phrase_from_the_list(pipeline):
     evidence = [p["position_evidence"] for p in positions if p["position_evidence"]]
     pages = {ev["locator"]: ev["page"] for ev in evidence}
     assert pages["c21.pdf"] == 2
+
+
+def test_interface_renders_empty_state_before_any_run(tmp_path):
+    fresh = Pipeline(tmp_path / "workspace", ROOT / "recipe")
+    html = fresh.render("/")
+    assert "No results yet" in html
+    assert page_external_resource_count(html) == 0
+
+
+def test_interface_renders_summary_evidence_and_review(pipeline):
+    html = pipeline.render("/")
+    assert "Proposal 7 comments" in html
+    assert "I am in favor" in html
+    assert "Comments by topic" in html
+    assert "c23-scan.pdf" in html
+    assert "/review/html/" in html
+    assert "#page=2" in html
+    assert "No review samples recorded yet." in html
+    assert page_external_resource_count(html) == 0
+
+    sample = pipeline.review(
+        "sample", "--check", "extract:/position_evidence", "--n", "1", "--seed", "7"
+    )
+    assert sample.exit_code == 0, sample
+    nxt = pipeline.review("next")
+    assert nxt.exit_code == 0, nxt
+    rec = pipeline.review("record", str(nxt["instance"]["instance_id"]), "correct")
+    assert rec.exit_code == 0, rec
+
+    reviewed = pipeline.render("/")
+    assert "0.0%" in reviewed
+    assert "95% CI" in reviewed
+    assert page_external_resource_count(reviewed) == 0

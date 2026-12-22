@@ -54,6 +54,7 @@ from commissure.patterns.currency import (
     supersession_date,
 )
 from commissure.patterns.graph_view import graph_elements, graph_html
+from commissure.patterns.html import bar_list, quote_html, review_summary_html
 from commissure.patterns.table import (
     Column,
     OutputFile,
@@ -88,6 +89,7 @@ __all__ = [
     "Link",
     "MergedEdge",
     "Node",
+    "bar_list",
     "deciding_actors",
     "deciding_edge",
     "graph_elements",
@@ -97,7 +99,9 @@ __all__ = [
     "lineage",
     "lineage_verdict",
     "merge_claims",
+    "quote_html",
     "resolve_currency",
+    "review_summary_html",
     "supersession_date",
     "CFR_RE",
     "CFR_SECTION_RE",

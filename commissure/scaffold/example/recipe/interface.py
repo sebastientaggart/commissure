@@ -1,25 +1,20 @@
 """`commissure serve`: the tally, and every comment with the words its result rests on.
 
-A body fragment built from core's `report.css` primitives (`.kpis`, `.chart-bars`, badges);
-core supplies the page shell, the pipeline steps, and `/review` for grading samples.
-"How comments connect" draws the graph (`commissure.patterns.graph_view`; `scripts` loads
-Cytoscape and core's `graph.js`). "Comments by topic" is the graph read path: `view.edges`
-answers which comments raise a topic, and each edge joins back to its record by item key
-for the checked quote.
+A body fragment built from core's `report.css` primitives and `commissure.patterns.html`
+(`quote_html`, `bar_list`, `review_summary_html`); core supplies the page shell, the pipeline
+steps, and `/review` for grading samples. "How comments connect" draws the graph
+(`commissure.patterns.graph_view`; `scripts` loads Cytoscape and core's `graph.js`).
+"Comments by topic" is the graph read path: `view.edges` answers which comments raise a topic,
+and each edge joins back to its record by item key for the checked quote.
 """
 
 from html import escape
 
 from commissure.api import Interface, InterfaceView
 from commissure.patterns.graph_view import graph_elements, graph_html
+from commissure.patterns.html import bar_list, quote_html, review_summary_html
 
-BADGE = {"support": "badge-ok", "oppose": "badge-err", None: "badge-warn"}
-
-
-def _quote(ev) -> str:
-    page = f", page {ev.page}" if ev.page else ""
-    where = f'<small class="muted">{escape(ev.locator or "")}{page}</small>'
-    return f"&ldquo;{escape(ev.text or '')}&rdquo; {where}"
+BADGE = {"support": "badge-ok", "oppose": "badge-error", None: "badge-warn"}
 
 
 def _comments_by_topic(view: InterfaceView, topics: list[str]) -> str:
@@ -51,12 +46,6 @@ def _comments_by_topic(view: InterfaceView, topics: list[str]) -> str:
     )
 
 
-def _original_url(ev) -> str:
-    """Core's review pages serve each original: HTML as a sanitized view, others as stored."""
-    route = "html" if (ev.locator or "").endswith(".html") else "original"
-    return f"/review/{route}/{ev.item_version_id}"
-
-
 def _graph(view: InterfaceView) -> str:
     """Comments linked to the topics they raise and the position they state.
 
@@ -69,7 +58,7 @@ def _graph(view: InterfaceView) -> str:
         ev = c.position_evidence or next((m.evidence for m in c.topics), None)
         if ev is not None:
             labels[rec.subject_key] = ev.locator or rec.subject_key
-            links[rec.subject_key] = _original_url(ev)
+            links[rec.subject_key] = view.original_url(ev)
     elements = graph_elements(
         view.entities(), view.edges(), labels=labels, links=links, original_links=True
     )
@@ -103,20 +92,18 @@ def render(view: InterfaceView) -> str:
             (len(t.set_aside), "Set aside for a person"),
         )
     )
-    top = max(t.topics.values(), default=1)
-    bars = "".join(
-        f'<li><span class="chart-bar-label">{escape(topic)}</span>'
-        f'<span class="chart-bar-track"><span class="chart-bar" '
-        f'style="width: {100 * n / top:.0f}%"></span></span>'
-        f'<span class="chart-bar-value">{n}</span></li>'
-        for topic, n in t.topics.items()
-    )
     rows = []
     for rec in sorted(view.records("extract"), key=lambda r: r.subject_key):
         c = rec.payload
-        quote = _quote(c.position_evidence) if c.position_evidence else "<em>none found</em>"
+        quote = (
+            quote_html(c.position_evidence, url=view.original_url(c.position_evidence))
+            if c.position_evidence
+            else "<em>none found</em>"
+        )
         topics = "<br>".join(
-            f"<strong>{escape(m.topic)}</strong>: {_quote(m.evidence)}" for m in c.topics
+            f"<strong>{escape(m.topic)}</strong>: "
+            f"{quote_html(m.evidence, url=view.original_url(m.evidence))}"
+            for m in c.topics
         )
         rows.append(
             f'<tr><td><span class="badge {BADGE[c.position]}">{escape(c.position or "none")}'
@@ -127,12 +114,14 @@ def render(view: InterfaceView) -> str:
     )
     return (
         f'<section><h2>Proposal 7 comments</h2><div class="kpis">{kpis}</div></section>'
-        f'<section><h2>Topics raised</h2><ul class="chart-bars">{bars}</ul></section>'
+        f"<section><h2>Topics raised</h2>{bar_list(t.topics.items())}</section>"
         + _graph(view)
         + _comments_by_topic(view, list(t.topics))
         + f"<section><h2>Set aside</h2><ul>{set_aside or '<li>None</li>'}</ul></section>"
-        "<section><h2>Every comment, with its evidence</h2><p>Grade a random sample against "
-        'the originals at <a href="/review">/review</a>.</p><table data-sortable><thead><tr>'
+        + "<section><h2>Review</h2>"
+        + review_summary_html(view.review_report(), review_url="/review")
+        + "</section>"
+        "<section><h2>Every comment, with its evidence</h2><table data-sortable><thead><tr>"
         "<th>Position</th><th>Stated as</th><th>Topics</th></tr></thead><tbody>"
         + "".join(rows)
         + "</tbody></table></section>"

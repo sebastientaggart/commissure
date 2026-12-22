@@ -190,4 +190,4 @@ def test_the_examples_own_tests_pass_against_this_checkout(example):
         text=True,
     )
     assert out.returncode == 0, out.stdout[-3000:] + out.stderr[-2000:]
-    assert "3 passed" in out.stdout
+    assert "5 passed" in out.stdout

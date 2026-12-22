@@ -197,7 +197,7 @@ Before touching the workspace, `load_recipe` refuses a recipe with missing or em
 - **`group`:** `group_by(item)` partitions complete items, and the stage gets `Group(key, items, excluded)` for one key.
 - **`run`:** once over the workspace, as `Group("run", items, excluded)`.
 
-In a group or run stage, an incomplete item lands in `group.excluded` with its reason when `group_by` can place it from the locator or another field every item has. A `group_by` that reads upstream payloads can't place it, so it stays unplaced. Name what was excluded in the result instead of dropping it. `ctx.map(fn, items)` runs per-item work inside a group or run stage on the run's bounded thread pool. Stages return a schema model or a `RecordEnvelope` and never touch SQLite.
+In a group or run stage, an incomplete item lands in `group.excluded` with its reason when `group_by` can place it from the locator or another field every item has. A `group_by` that reads upstream payloads can't place it, so it stays unplaced. Name what was excluded in the result instead of dropping it. A group or run stage may also join item stages declared for different roles (`roles=("draft", "authority"), needs=("extract_draft", "extract_authority")`): core requires each upstream item stage only on items whose role that stage covers, so cross-role comparisons stay in stages (with checked evidence, schemas, and staleness) rather than in `INTERFACE`. `ctx.map(fn, items)` runs per-item work inside a group or run stage on the run's bounded thread pool. Stages return a schema model or a `RecordEnvelope` and never touch SQLite.
 
 ### Outcomes
 
@@ -254,7 +254,8 @@ HTML deliverables render body fragments through `render_page` (`commissure/deliv
     <li><span class="chart-swatch" style="background: var(--chart-cat-2);"></span>Category B</li>
   </ul>
   ```
-- **Ranked bar list:** `.chart-bars > li` holding `.chart-bar-label`, `.chart-bar-track > .chart-bar`, and `.chart-bar-value`.
+- **Ranked bar list:** `.chart-bars > li` holding `.chart-bar-label`, `.chart-bar-track > .chart-bar`, and `.chart-bar-value` (or build it with `commissure.patterns.html.bar_list`).
+- **Evidence quotes, original links, and review rates:** `commissure.patterns.html` provides `quote_html(ev, url=...)` (escaped citation with page, optional original link, and OCR badge), `bar_list(items)`, and `review_summary_html(report, review_url=...)` (renders `ctx.review_report()` or `view.review_report()` with `n`, error rate, Wilson 95% CI, superseded status, unrated spot checks, and honest empty state). On a served `INTERFACE`, `view.original_url(ev)` builds core's `/review/{html,tree,original}/<version>` link (leave `url=None` in offline `outputs/` files), and `view.records(stage)` excludes fallback records by default so dashboards agree with stages (pass `include_fallback=True` and check `rec.fallback` to include earlier valid records of quarantined items).
 - **Chart.js:** `render_page(..., scripts=("chart.umd.min.js",))` also loads `charts.js`, which reads the tokens and sets `Chart.defaults`: page font, axis and grid ink, no animation, `index` hover tooltips (no color boxes on single-series charts), bars capped at 24px with a 4px top radius, and 2px round-joined lines. It colors datasets from `--chart-series` or `--chart-cat-*` (keyed by `dataset.key` through `CommissureCharts.colorFor(key, keys)`) and registers the `capLabels` and `referenceLines` plugins:
   ```html
   <div class="chart-canvas"><canvas id="daily-counts"></canvas></div>
@@ -549,7 +550,7 @@ def test_extract_and_tally(commissure_run):
     assert tally["comments"] == 21
 ```
 
-For a module-scoped pipeline (`tmp_path_factory`), build `Pipeline(tmp / "workspace", ROOT / "recipe")` directly (`from commissure.testing import Pipeline`). Its methods are `.load()`, `.ingest(source, role="corpus", *flags)`, `.parse(parser=None, *flags)`, `.stage(name, *flags)`, `.steps(*names)`, `.records(stage)`, `.review(subcommand, *args, reviewer=None)`, and `.workspace`. None of them assert on `.exit_code`, so a test can check for failure codes (`1`, `2`, `3`) directly.
+For a module-scoped pipeline (`tmp_path_factory`), build `Pipeline(tmp / "workspace", ROOT / "recipe")` directly (`from commissure.testing import Pipeline`). Its methods are `.load()`, `.ingest(source, role="corpus", *flags)`, `.parse(parser=None, *flags)`, `.stage(name, *flags)`, `.steps(*names)`, `.records(stage)`, `.review(subcommand, *args, reviewer=None)`, `.render(path="/", *, query=None)`, and `.workspace`. `.render(...)` renders the recipe's `INTERFACE` in-process and read-only (no server or port), using the same `InterfaceView` and external-resource guard as `commissure serve` — pass `query={"q": "..."}` for GET forms, and call it before any run to test the empty state. None of the CLI methods assert on `.exit_code`, so a test can check for failure codes (`1`, `2`, `3`) directly.
 
 ---
 

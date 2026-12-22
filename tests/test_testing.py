@@ -198,3 +198,107 @@ def test_importing_commissure_and_api_does_not_import_pytest():
     )
     out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
     assert out.returncode == 0, out.stderr
+
+
+def test_pipeline_render_reads_interface_without_server_or_writes(tmp_path):
+    import pytest
+
+    from commissure.api import page_external_resource_count
+    from commissure.recipes import RecipeError
+
+    sol = tmp_path / "example"
+    scaffold_solution(sol, kind="example")
+
+    run = Pipeline(tmp_path / "ws", sol / "recipe")
+    # Before any run: empty state renders without creating workspace/ or state.db.
+    empty_html = run.render("/")
+    assert "No results yet" in empty_html
+    assert page_external_resource_count(empty_html) == 0
+    assert not run.workspace.exists()
+
+    # After running the pipeline: full served page renders in-process.
+    assert run.ingest(sol / "intake" / "comments", role="comment").exit_code == 0
+    for report in run.steps("parse", "extract", "tally").values():
+        assert report.exit_code == 0, report
+    html = run.render()
+    assert "Proposal 7 comments" in html
+    assert "I am in favor" in html
+    assert "Comments by topic" in html
+    assert "/review/html/" in html
+    assert "#page=2" in html
+    assert page_external_resource_count(html) == 0
+
+    # Synthetic repro (#31): a renamed/broken payload field in interface.py fails pytest directly.
+    iface = sol / "recipe" / "interface.py"
+    iface.write_text(
+        iface.read_text(encoding="utf-8").replace("t.comments", "t.nonexistent_field"),
+        encoding="utf-8",
+    )
+    with pytest.raises(AttributeError, match="nonexistent_field"):
+        run.render("/")
+
+    # Recipe without INTERFACE raises RecipeError; bad paths fail clearly.
+    no_ui = Pipeline(tmp_path / "ws2", DEMO)
+    with pytest.raises(RecipeError, match="INTERFACE"):
+        no_ui.render("/")
+    with pytest.raises(ValueError, match="must start with '/'"):
+        run.render("no-leading-slash")
+
+
+def test_pipeline_render_supports_query_and_enforces_external_resource_guard(tmp_path):
+    import pytest
+
+    sol = tmp_path / "sol"
+    recipe_dir = sol / "recipe"
+    recipe_dir.mkdir(parents=True)
+    (recipe_dir / "recipe.py").write_text(
+        """from __future__ import annotations
+
+from html import escape
+from pydantic import BaseModel, ConfigDict
+
+from commissure.api import Interface, InterfaceView, Item, RunContext, Stage
+
+
+class Row(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    locator: str
+
+
+def read_row(ctx: RunContext, item: Item) -> Row:
+    return Row(locator=item.locator)
+
+
+def render_ui(view: InterfaceView) -> str:
+    q = view.query.get("q", "")
+    if q == "cdn":
+        return '<script src="https://cdn.example.com/bad.js"></script>'
+    hits = [h.locator for h in view.search(q)] if q else []
+    return f'<p id="q">q={escape(q)} hits={",".join(hits)}</p>'
+
+
+STAGES = [Stage("read_row", read_row, schema=Row, text="default")]
+INTERFACE = Interface(title="Search UI", render=render_ui)
+""",
+        encoding="utf-8",
+    )
+    src = tmp_path / "src"
+    src.mkdir()
+    (src / "alpha.json").write_text(json.dumps({"body": "signal phrase"}), encoding="utf-8")
+
+    run = Pipeline(tmp_path / "ws", recipe_dir)
+    assert run.ingest(src).exit_code == 0
+    assert run.steps("parse", "read_row")["read_row"].exit_code == 0
+
+    page = run.render("/", query={"q": "signal phrase"})
+    assert "q=signal phrase hits=alpha.json" in page
+
+    # Query string in path merges with `query=`, with `query=` winning on duplicate keys.
+    page2 = run.render("/?q=ignored", query={"q": "signal"})
+    assert "q=signal hits=alpha.json" in page2
+
+    # External CDN URL is refused (HTTP 500 -> RuntimeError) and 404 fails too.
+    with pytest.raises(RuntimeError, match="external resource URL"):
+        run.render("/", query={"q": "cdn"})
+    with pytest.raises(RuntimeError, match="HTTP 404"):
+        run.render("/does-not-exist")
