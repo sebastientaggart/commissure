@@ -7,6 +7,12 @@ Changes to Commissure core that a solution author may need to act on. A solution
 - **Added:** a new capability a solution may want to adopt, such as a helper graduated to `commissure/patterns/` that replaces code in a recipe.
 - History before 0.3.0 is in git.
 
+## Unreleased
+
+- **Fixed:** `commissure new` makes a project name from any folder name (`My Project (2026)` becomes `My-Project-2026`), where a folder name with spaces was refused; an explicit `--name` is checked as before. Run inside the new folder (`commissure new .`), its hint no longer starts with `cd .`. No recipe changes.
+- **Changed:** A new solution starts with a hand-off for the person creating it: its `README.md` opens with a "Start here" section, `intake/README.md` says what goes in `intake/` and what goes in `docs/`, and `docs/README.md` is no longer created. Existing solutions keep their files. No recipe changes.
+- **Changed:** The agent kit, after `uv run commissure agent-kit`. `investigate-solution` stops only when every section of `docs/notes.md` still holds its `**TODO:**` placeholder, where it stopped on the template's first line even under filled-in sections, and reads every file in `docs/` without an index. `build-recipe-stage` replaces the README's "Start here" section (or `**TODO:**` line) after the first stage. No recipe changes.
+
 ## 0.6.0
 
 - **Upgrading:** 0.6.0 is a minor release, so `commissure~=0.5.x` doesn't reach it. In each solution set `commissure~=0.6.0` in `pyproject.toml`, then `uv lock --upgrade-package commissure && uv sync && uv run commissure agent-kit && uv run pytest`. No schema migration. Each Upgrading entry below names one thing to check in a solution.

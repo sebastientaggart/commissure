@@ -1,6 +1,6 @@
 # __SOLUTION_NAME__: operator notes
 
-Replace this file before investigation.
+Write under each heading, in your own words. Unknowns are fine: put them under Open questions.
 
 ## Purpose
 

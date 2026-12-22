@@ -2,7 +2,7 @@
 name: investigate-solution
 description: >-
   Reconnaissance for a populated Commissure solution before writing stage code.
-  Reads docs/README.md and indexed notes, probes intake/, parses a scratch workspace
+  Reads the notes and reference documents in docs/, probes intake/, parses a scratch workspace
   and runs commissure recon for measurements, and completes the contract in AGENTS.md. Use when
   asked to investigate, assess, explore, or plan a solution whose inputs are in place.
 ---
@@ -14,8 +14,8 @@ Goal: complete the contract sections of the solution's `AGENTS.md` for operator 
 ## 1. Read context
 
 1. The solution's `AGENTS.md` and core's rules (`.agents/commissure/AGENTS.md`).
-2. `README.md`, `docs/README.md`, and every file in `docs/` except local scratch plans in `docs/plans/` or `docs/plan-*.md` (add missing index lines to `docs/README.md`).
-3. If `docs/notes.md` exists and still contains `Replace this file before investigation.`, stop and ask the operator to fill it. If the file is absent (solutions scaffolded before that template), continue without requiring it.
+2. `README.md` and every file in `docs/` except local scratch plans in `docs/plans/` or `docs/plan-*.md`.
+3. If every section of `docs/notes.md` still holds only its `**TODO:**` placeholder, stop and ask the operator to describe the job there. A section still at `**TODO:**` when others are written is an open question: carry it into `## Open questions`. If the file is absent (solutions scaffolded before that template), continue without requiring it.
 4. Common patterns to consider: folder-level groups (`PurePosixPath(item.locator).parent.name`), `text=("ocr", "default")` when scanned PDFs exist, explicit `Group.excluded` handling on group and run stages, and trust-ordered extraction rules.
 
 ## 2. Reconnaissance
@@ -36,7 +36,7 @@ Goal: complete the contract sections of the solution's `AGENTS.md` for operator 
 
 ## 3. Fill the contract in `AGENTS.md` and stop
 
-Complete every contract section (delete none), and keep each to the contract: put probe and recon measurements, history, and longer reasoning in a file under `docs/` (indexed in `docs/README.md`) and cite it.
+Complete every contract section (delete none), and keep each to the contract: put probe and recon measurements, history, and longer reasoning in a file under `docs/` and cite it.
 - **Purpose**: operation, audience, outputs/interfaces, required extras (e.g. `commissure[docx]`).
 - **Inputs**: sources (`intake/<batch>`), roles, locators, file types, probe and OCR findings citing filenames.
 - **Domain rules**: each rule paired with the input that motivated it.

@@ -38,7 +38,6 @@ EXPECTED = {
     "pyproject.toml",
     "CHANGELOG.md",
     ".claude/settings.json",
-    "docs/README.md",
     "docs/notes.md",
     "intake/README.md",
     "recipe/__init__.py",
@@ -206,7 +205,7 @@ def test_scaffold_gitignore_drops_client_data_and_keeps_the_agent_kit(cli, tmp_p
     tracked = _git_add(sol)
     assert {
         "intake/README.md",
-        "docs/README.md",
+        "docs/notes.md",
         "recipe/recipe.py",
         ".claude/settings.json",
         ".agents/commissure/AGENTS.md",
