@@ -7,6 +7,10 @@ Changes to Commissure core that a solution author may need to act on. A solution
 - **Added:** a new capability a solution may want to adopt, such as a helper graduated to `commissure/patterns/` that replaces code in a recipe.
 - History before 0.3.0 is in git.
 
+## Unreleased
+
+- **Added:** Default `text` parser and `probe` inspection for `.txt` and `.md` items (stdlib only). Decodes by byte-order mark (UTF-8, UTF-32, UTF-16), then strict UTF-8, then Windows-1252 (`encoding_fallback`), keeps decoded characters verbatim (including CR/LF and whitespace) in one `document` block so `Evidence.span` offsets match the original characters, and emits `warning` diagnostics for `U+FFFD` (`replacement_chars`) and non-whitespace control characters other than `\f` (`control_chars`). `commissure probe` reports size, encoding, BOM, line-ending mix, `U+FFFD`, and control/NUL counts and flags; `/review` displays `.md` originals inline as `text/plain` under the same CSP sandbox as `.txt`. Existing workspaces that previously skipped `.txt` or `.md` items as `no_parser` parse them on the next `uv run commissure run --step parse` without re-parsing other file types. No recipe API changes; run `uv run commissure agent-kit` for the updated guide and skill.
+
 ## 0.6.1
 
 - **Fixed:** `commissure new` makes a project name from any folder name (`My Project (2026)` becomes `My-Project-2026`), where a folder name with spaces was refused; an explicit `--name` is checked as before. Run inside the new folder (`commissure new .`), its hint no longer starts with `cd .`. No recipe changes.

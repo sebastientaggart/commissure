@@ -25,7 +25,7 @@ Goal: complete the contract sections of the solution's `AGENTS.md` for operator 
    ```bash
    uv run commissure probe intake/<batch> --json
    ```
-   Record per file type: unreadable pages and reasons, glyph flags (`unmapped_glyphs`, `U+FFFD`), DOCX heading/table topology, and CSV/XLSX encodings, delimiters, sheet schemas, and null rates.
+   Record per file type: unreadable pages and reasons, glyph flags (`unmapped_glyphs`, `U+FFFD`), DOCX heading/table topology, CSV/XLSX encodings, delimiters, sheet schemas, and null rates, and plain-text encodings, line-ending mixes, `U+FFFD`, and control/NUL flags.
 3. **Parse a scratch workspace, then read recon.** When probe reports unreadable PDF pages, or when the folder is large enough that repeated lines and duplicate files are the question, ingest and parse into `--workspace /tmp/commissure-recon-<name>` (never the solution's own `workspace/`). Run `parse`, then `parse --parser ocr` when unreadable pages were reported (needs the `tesseract` binary). Then:
    ```bash
    uv run commissure recon --workspace /tmp/commissure-recon-<name> --json

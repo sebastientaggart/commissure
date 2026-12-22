@@ -150,8 +150,8 @@ def test_one_bad_file_does_not_drop_the_report(cli, ws_root, corpus):
     assert "gamma/broken.pdf" in err_locs
     items = {i["locator"]: i for i in report["items"]}
     assert items["gamma/broken.pdf"]["status"] == "error"
-    assert items["loose.txt"]["status"] == "unparsed"
-    assert items["loose.txt"]["parse_reason"] == "no_parser"
+    assert items["loose.bin"]["status"] == "unparsed"
+    assert items["loose.bin"]["parse_reason"] == "no_parser"
     assert _line(report, "REPEATED LINE ON EVERY PAGE") is not None
 
 

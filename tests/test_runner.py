@@ -698,7 +698,7 @@ def test_upstream_from_an_older_item_version_is_not_consumed(cli, ws_root, demo)
 
 def test_items_without_text_are_skipped(cli, ws_root, tmp_path):
     src = write_corpus(tmp_path / "src", {"alpha": 1})
-    (src / "readme.txt").write_text("no parser for this type")
+    (src / "readme.bin").write_bytes(b"no parser for this type")
     prepare(cli, ws_root, src)
     stage(cli, ws_root, "extract")
     rows = q(
@@ -709,7 +709,7 @@ def test_items_without_text_are_skipped(cli, ws_root, tmp_path):
     )
     assert [(r["locator"], r["outcome"], r["reason_code"]) for r in rows] == [
         ("alpha.json", "valid", None),
-        ("readme.txt", "skipped", "no_text"),
+        ("readme.bin", "skipped", "no_text"),
     ]
 
 
@@ -1241,8 +1241,8 @@ def test_group_stage_sees_excluded_items_when_group_by_uses_the_locator(cli, ws_
     """An exclusion is never silent: a group lists the items it had to leave out,
     and a group with no complete member still exists."""
     src = write_corpus(tmp_path / "src", {"a1": 1, "b1": -5})
-    (src / "a2.txt").write_text("no parser for this type")  # no_text
-    (src / "c1.txt").write_text("no parser for this type")  # a group with nothing complete
+    (src / "a2.bin").write_bytes(b"no parser for this type")  # no_text
+    (src / "c1.bin").write_bytes(b"no parser for this type")  # a group with nothing complete
     prepare(cli, ws_root, src)
     recipe = _recipe(
         tmp_path,
@@ -1280,9 +1280,9 @@ def test_group_stage_sees_excluded_items_when_group_by_uses_the_locator(cli, ws_
         )
     }
     assert payloads == {
-        "group:a": {"count": 1, "excluded": ["a2.txt:no_text"]},
+        "group:a": {"count": 1, "excluded": ["a2.bin:no_text"]},
         "group:b": {"count": 0, "excluded": ["b1.json:upstream_not_valid"]},
-        "group:c": {"count": 0, "excluded": ["c1.txt:no_text"]},
+        "group:c": {"count": 0, "excluded": ["c1.bin:no_text"]},
     }
     assert report["discovered"] == 3
 

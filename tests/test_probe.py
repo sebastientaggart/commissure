@@ -46,9 +46,16 @@ def _pages(pdf):
 
 def test_counts_by_extension_and_summary(report):
     data, _ = report
-    assert data["by_extension"] == {".csv": 2, ".docx": 1, ".pdf": 5, ".txt": 1, ".xlsx": 1}
+    assert data["by_extension"] == {
+        ".bin": 1,
+        ".csv": 2,
+        ".docx": 1,
+        ".pdf": 5,
+        ".txt": 1,
+        ".xlsx": 1,
+    }
     assert data["summary"] == {
-        "files": 10, "ignored": 0, "inspected": 8, "not_inspected": 1, "errors": 1,
+        "files": 11, "ignored": 0, "inspected": 9, "not_inspected": 1, "errors": 1,
         "pdf_pages": 15, "readable_pages": 7, "unreadable_pages": 7, "blank_pages": 1,
     }  # fmt: skip
 
@@ -169,7 +176,10 @@ def test_bad_and_unknown_files_are_reported_not_fatal(report):
     files = report[1]
     assert files["broken.pdf"]["status"] == "error"
     assert files["broken.pdf"]["error"]
-    assert files["notes.txt"]["status"] == "not_inspected"
+    assert files["notes.txt"]["status"] == "inspected"
+    assert files["notes.txt"]["text"]["encoding"] == "utf-8"
+    assert files["notes.txt"]["text"]["line_endings"] == {"crlf": 0, "lf": 2, "cr": 0}
+    assert files["unknown.bin"]["status"] == "not_inspected"
 
 
 # --- gate and helpers on constructed inputs ----------------------------------------

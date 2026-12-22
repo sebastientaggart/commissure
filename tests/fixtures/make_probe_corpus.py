@@ -390,7 +390,8 @@ def main() -> None:
     workbook_xlsx(OUT / "workbook.xlsx")
     table_csv(OUT / "table.csv")
     quoted_bom_csv(OUT / "quoted_bom.csv")
-    (OUT / "notes.txt").write_text("Counted by extension, not inspected.\n")
+    (OUT / "notes.txt").write_text("Plain text note.\nSecond line.\n", encoding="utf-8")
+    (OUT / "unknown.bin").write_bytes(b"\x00\x01\x02\x03")
 
 
 if __name__ == "__main__":

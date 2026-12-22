@@ -72,7 +72,7 @@ def main() -> None:
     twin_pdf(OUT / "beta" / "twin.pdf")
     sheet_xlsx(OUT / "beta" / "sheet.xlsx")
     (OUT / "gamma" / "broken.pdf").write_bytes(b"not a pdf")
-    (OUT / "loose.txt").write_text("plain text, no parser\n")
+    (OUT / "loose.bin").write_bytes(b"binary data, no parser\n")
 
 
 if __name__ == "__main__":

@@ -29,6 +29,7 @@ from commissure.parse.ocr import parse_ocr, tesseract_version
 from commissure.parse.office import parse_docx
 from commissure.parse.pdf import parse_pdfium, parse_pdfplumber
 from commissure.parse.tabular import parse_csv, parse_json, parse_xlsx
+from commissure.parse.text import parse_text
 
 MODEL = "commissure.parse.model"
 
@@ -123,6 +124,13 @@ PARSERS = {
             (MODEL, "commissure.parse.html"),
             stdlib=True,
         ),
+        Parser(
+            "text",
+            frozenset({".txt", ".md"}),
+            parse_text,
+            (MODEL, "commissure.parse.text", "commissure.probe.text"),
+            stdlib=True,
+        ),
     )
 }
 
@@ -135,6 +143,8 @@ DEFAULT_FOR = {
     ".json": "json",
     ".html": "html",
     ".htm": "html",
+    ".txt": "text",
+    ".md": "text",
 }
 
 
