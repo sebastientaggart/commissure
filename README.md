@@ -94,9 +94,19 @@ Where a step needs judgment, the stage calls `ctx.llm.extract` instead of a rege
 
 ## Getting Started
 
-Requires [`uv`](https://docs.astral.sh/uv/) (`brew install uv`, or `curl -LsSf https://astral.sh/uv/install.sh | sh`).
+Requires [`uv`](https://docs.astral.sh/uv/) (`brew install uv`, or `curl -LsSf https://astral.sh/uv/install.sh | sh`). Prefer to see one working first? [Try the example](#try-the-example).
 
-**Try the example (2 minutes).** A working solution over 23 fictional public comments, with no LLM: positions and topics, each pointing at the words it rests on, a scan set aside, and a review page.
+Make a folder for your project, then from inside it:
+
+```sh
+uvx commissure new . && git init && uv sync
+```
+
+`git init` keeps a local history, so your agent's changes can be undone; it needs no account. Put documents in `intake/<batch>/`, describe the job in `docs/notes.md`, and open your coding agent in the folder. Core's rules and workflow skills are already there, so your agent profiles your files, drafts a contract for your approval, and builds tested stages one at a time. The lifecycle, step by step: the [Solution Guide](https://github.com/sebastientaggart/commissure/blob/main/commissure/kit/docs/guide.md#1-the-lifecycle).
+
+## Try the Example
+
+A working solution over 23 fictional public comments, with no LLM: positions and topics, each pointing at the words it rests on, a scan set aside, and a review page. About two minutes:
 
 ```sh
 uvx commissure new demo --example && cd demo && uv sync
@@ -109,14 +119,6 @@ uv run commissure serve      # open the results, and /review to grade a random s
 
 Run `uv run commissure inspect --only-errors` to see what was set aside and why, or `uv run commissure search "Sunday"` to search the full text.
 
-**Start your own (5 more minutes).**
-
-```sh
-uvx commissure new my-solution && cd my-solution && git init && uv sync
-```
-
-Put documents in `intake/<batch>/`, describe the job in `docs/notes.md`, and open your coding agent in the folder. Core's rules and workflow skills are already there, so your agent profiles your files, drafts a contract for your approval, and builds tested stages one at a time. The lifecycle, step by step: the [Solution Guide](https://github.com/sebastientaggart/commissure/blob/main/commissure/kit/docs/guide.md#1-the-lifecycle).
-
 ## Small on Purpose
 
 One machine, one SQLite file, and security from controls you already operate. The operating system schedules runs, your network decides which models are reachable, a reverse proxy handles login and TLS, and pull requests and CI handle deployment. That leaves less code to audit, and no vendor sees your documents. So it isn't:
@@ -126,6 +128,7 @@ One machine, one SQLite file, and security from controls you already operate. Th
 - **Unsupervised decision AI:** It produces cited evidence for people to judge, never decisions on its own.
 - **No-code:** Building a solution takes someone who knows the work, directing a coding agent. Running one doesn't.
 - **Chat over documents or bulk form extraction:** Other tools do those well. Commissure is for findings someone will have to defend.
+- **For a handful of documents:** If a person can check every result by hand, a script is enough. Commissure pays off when they can't, whether that's thousands of files or one document too large to read closely.
 
 ---
 
