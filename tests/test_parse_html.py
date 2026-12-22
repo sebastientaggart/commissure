@@ -209,3 +209,125 @@ def test_html_colspan_limit_and_non_ascii_digit(tmp_path):
     sup = tmp_path / "sup.html"
     sup.write_text("<main><table><tr><td colspan='²'>x</td></tr></table></main>")
     assert parse_html(sup).tables[0]["rows"] == [["x"]]
+
+
+@pytest.mark.parametrize(
+    "raw, expected_enc",
+    [
+        (b"\xff\xfe\x00\x00" + "<main><p>café</p></main>".encode("utf-32-le"), "utf-32-le"),
+        (b"\x00\x00\xfe\xff" + "<main><p>café</p></main>".encode("utf-32-be"), "utf-32-be"),
+        (b"\xff\xfe" + "<main><p>café</p></main>".encode("utf-16-le"), "utf-16-le"),
+        (b"\xfe\xff" + "<main><p>café</p></main>".encode("utf-16-be"), "utf-16-be"),
+    ],
+)
+def test_decoding_handles_utf32_and_utf16_boms(tmp_path, raw, expected_enc):
+    path = tmp_path / f"{expected_enc}.html"
+    path.write_bytes(raw)
+    doc = parse_html(path)
+    assert doc.text == "café"
+    assert doc.metadata["encoding"] == expected_enc
+    assert (
+        doc.metadata["replacement_chars"],
+        doc.metadata["control_chars"],
+        doc.metadata["nul_chars"],
+    ) == (0, 0, 0)
+    assert judge_doc(doc).outcome == "valid"
+    assert "commissure.probe.decoding" in PARSERS["html"].modules
+    assert "commissure.probe.decoding" in PARSERS["text"].modules
+
+
+def test_corrupt_bom_and_undefined_cp1252_bytes_warn(tmp_path):
+    # Corrupt UTF-8 byte after UTF-8 BOM: replaced with U+FFFD and warned, not silent valid.
+    bom_bad = tmp_path / "bom_bad.html"
+    bom_bad.write_bytes(b"\xef\xbb\xbf<main><p>hello \xff world</p></main>")
+    doc = parse_html(bom_bad)
+    assert doc.text == "hello \ufffd world"
+    assert doc.metadata["encoding"] == "utf-8"
+    assert doc.metadata["replacement_chars"] == 1
+    env = judge_doc(doc)
+    assert (env.outcome, env.reason_code) == ("warning", "replacement_chars")
+    assert env.diagnostics[0].detail["count"] == 1
+
+    # Clean UTF-8 BOM sibling stays valid with zero replacement_chars.
+    bom_ok = tmp_path / "bom_ok.html"
+    bom_ok.write_bytes(b"\xef\xbb\xbf<main><p>hello world</p></main>")
+    ok_doc = parse_html(bom_ok)
+    assert ok_doc.metadata["replacement_chars"] == 0
+    assert judge_doc(ok_doc).outcome == "valid"
+
+    # Undefined Windows-1252 byte (0x81) under undeclared fallback emits both warnings.
+    cp_bad = tmp_path / "cp_bad.html"
+    cp_bad.write_bytes(b"<main><p>caf\xe9 \x81 end</p></main>")
+    doc2 = parse_html(cp_bad)
+    assert doc2.text == "café \ufffd end"
+    assert doc2.metadata["encoding"] == "cp1252"
+    assert doc2.metadata["replacement_chars"] == 1
+    env2 = judge_doc(doc2)
+    assert (env2.outcome, env2.reason_code) == ("warning", "encoding_fallback,replacement_chars")
+
+    # Same undefined byte under declared windows-1252 charset also surfaces replacement_chars.
+    cp_declared = tmp_path / "cp_declared.html"
+    cp_declared.write_bytes(b'<meta charset="windows-1252"><main><p>caf\xe9 \x81 end</p></main>')
+    doc3 = parse_html(cp_declared)
+    assert doc3.text == "café \ufffd end"
+    assert doc3.metadata["replacement_chars"] == 1
+    assert (judge_doc(doc3).outcome, judge_doc(doc3).reason_code) == (
+        "warning",
+        "encoding_fallback,replacement_chars",
+    )
+
+    # Clean cp1252 fallback sibling emits only encoding_fallback.
+    cp_clean = tmp_path / "cp_clean.html"
+    cp_clean.write_bytes(b"<main><p>caf\xe9</p></main>")
+    doc4 = parse_html(cp_clean)
+    assert doc4.metadata["replacement_chars"] == 0
+    assert (judge_doc(doc4).outcome, judge_doc(doc4).reason_code) == (
+        "warning",
+        "encoding_fallback",
+    )
+
+
+def test_replacement_and_control_char_diagnostics_on_extracted_text(tmp_path):
+    # Literal U+FFFD in valid UTF-8 warns with replacement_chars.
+    fffd = page(tmp_path, "<main><p>alpha \ufffd beta \ufffd</p></main>", name="fffd.html")
+    fffd_doc = parse_html(fffd)
+    assert fffd_doc.metadata["replacement_chars"] == 2
+    assert (judge_doc(fffd_doc).outcome, judge_doc(fffd_doc).reason_code) == (
+        "warning",
+        "replacement_chars",
+    )
+
+    # Non-whitespace C0 (\x07), NUL (\x00), and C1 (\u0085) controls warn with control_chars.
+    ctrl = page(
+        tmp_path,
+        "<main><p>ok\x07bell\x00nul\u0085nel</p></main>",
+        name="ctrl.html",
+    )
+    ctrl_doc = parse_html(ctrl)
+    assert (ctrl_doc.metadata["control_chars"], ctrl_doc.metadata["nul_chars"]) == (3, 1)
+    env = judge_doc(ctrl_doc)
+    assert (env.outcome, env.reason_code) == ("warning", "control_chars")
+    assert env.diagnostics[0].detail["count"] == 3
+    assert env.diagnostics[0].detail["nul_chars"] == 1
+
+    # Form feed (\f) inside <pre> is allowed without a control_chars warning.
+    ff = page(tmp_path, "<main><pre>Page one.\n\x0cPage two.</pre></main>", name="ff.html")
+    ff_doc = parse_html(ff)
+    assert "\x0c" in ff_doc.text
+    assert (ff_doc.metadata["control_chars"], ff_doc.metadata["nul_chars"]) == (0, 0)
+    assert judge_doc(ff_doc).outcome == "valid"
+
+    # Replacement and control characters confined to dropped chrome do not warn on extracted text.
+    chrome_only = page(
+        tmp_path,
+        "<nav>bad\x07\x00\ufffd</nav><main><script>var s='\x07\ufffd';</script><p>Clean</p></main>",
+        name="chrome_only.html",
+    )
+    chrome_doc = parse_html(chrome_only)
+    assert chrome_doc.text == "Clean"
+    assert (
+        chrome_doc.metadata["replacement_chars"],
+        chrome_doc.metadata["control_chars"],
+        chrome_doc.metadata["nul_chars"],
+    ) == (0, 0, 0)
+    assert judge_doc(chrome_doc).outcome == "valid"

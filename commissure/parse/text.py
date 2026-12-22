@@ -16,6 +16,7 @@ from pathlib import Path
 
 from commissure.limits import DEFAULT_LIMITS, Limits, check_file_bytes
 from commissure.parse.model import DocBuilder, ParsedDoc
+from commissure.probe.decoding import text_quality_issues
 from commissure.probe.text import decode_text, text_stats
 
 
@@ -37,17 +38,6 @@ def parse_text(path: Path, limits: Limits = DEFAULT_LIMITS) -> ParsedDoc:
             "encoding_fallback",
             detail="bytes did not decode as UTF-8; read as Windows-1252",
         )
-    if stats["replacement_chars"]:
-        b.issue(
-            "replacement_chars",
-            count=stats["replacement_chars"],
-            detail="text contains U+FFFD replacement characters",
-        )
-    if stats["control_chars"]:
-        b.issue(
-            "control_chars",
-            count=stats["control_chars"],
-            nul_chars=stats["nul_chars"],
-            detail="text contains non-whitespace control characters",
-        )
+    for issue in text_quality_issues(stats):
+        b.issue(**issue)
     return b.build()

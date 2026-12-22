@@ -52,7 +52,10 @@
       "dropped": {
         "footer": 1,
         "header": 1
-      }
+      },
+      "replacement_chars": 0,
+      "control_chars": 0,
+      "nul_chars": 0
     }
   }
 }

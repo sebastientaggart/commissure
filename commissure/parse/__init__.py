@@ -121,14 +121,14 @@ PARSERS = {
             "html",
             frozenset({".html", ".htm"}),
             parse_html,
-            (MODEL, "commissure.parse.html"),
+            (MODEL, "commissure.parse.html", "commissure.probe.decoding"),
             stdlib=True,
         ),
         Parser(
             "text",
             frozenset({".txt", ".md"}),
             parse_text,
-            (MODEL, "commissure.parse.text", "commissure.probe.text"),
+            (MODEL, "commissure.parse.text", "commissure.probe.text", "commissure.probe.decoding"),
             stdlib=True,
         ),
     )

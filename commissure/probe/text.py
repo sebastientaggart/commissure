@@ -8,28 +8,12 @@ exact against the original characters.
 
 from __future__ import annotations
 
-import codecs
-import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from commissure.limits import DEFAULT_LIMITS, Limits, check_file_bytes
-
-# Check UTF-32 BOMs before UTF-16: `BOM_UTF32_LE` (`ff fe 00 00`) starts with `BOM_UTF16_LE`
-# (`ff fe`), so checking UTF-16 first would misdecode UTF-32-LE as UTF-16-LE with leading NULs.
-_BOMS: tuple[tuple[bytes, str], ...] = (
-    (codecs.BOM_UTF8, "utf-8"),
-    (codecs.BOM_UTF32_LE, "utf-32-le"),
-    (codecs.BOM_UTF32_BE, "utf-32-be"),
-    (codecs.BOM_UTF16_LE, "utf-16-le"),
-    (codecs.BOM_UTF16_BE, "utf-16-be"),
-)
-
-# Standard text whitespace controls: tab, LF, CR, and form feed (`\f`, which PDF-to-text
-# extractors such as `pdftotext` emit between pages). Any other `Cc` control character
-# (including NUL) flags binary or mangled input.
-_ALLOWED_CONTROLS = frozenset("\t\n\r\f")
+from commissure.probe.decoding import decode_bom, text_quality_counts
 
 
 @dataclass(frozen=True)
@@ -42,14 +26,10 @@ class DecodedText:
 
 def decode_text(raw: bytes) -> DecodedText:
     """Decode `raw` by BOM, then strict UTF-8, then Windows-1252 fallback."""
-    for bom, enc in _BOMS:
-        if raw.startswith(bom):
-            return DecodedText(
-                text=raw[len(bom) :].decode(enc, errors="replace"),
-                encoding=enc,
-                bom=True,
-                fell_back=False,
-            )
+    bom_decoded = decode_bom(raw)
+    if bom_decoded is not None:
+        text, enc = bom_decoded
+        return DecodedText(text=text, encoding=enc, bom=True, fell_back=False)
     try:
         return DecodedText(text=raw.decode("utf-8"), encoding="utf-8", bom=False, fell_back=False)
     except UnicodeDecodeError:
@@ -68,18 +48,11 @@ def text_stats(text: str) -> dict[str, Any]:
     crlf = text.count("\r\n")
     lf = text.count("\n") - crlf
     cr = text.count("\r") - crlf
-    replacement_chars = text.count("\ufffd")
-    control_chars = sum(
-        1 for ch in text if unicodedata.category(ch) == "Cc" and ch not in _ALLOWED_CONTROLS
-    )
-    nul_chars = text.count("\x00")
     return {
         "chars": len(text),
         "lines": len(text.splitlines()),
         "line_endings": {"crlf": crlf, "lf": lf, "cr": cr},
-        "replacement_chars": replacement_chars,
-        "control_chars": control_chars,
-        "nul_chars": nul_chars,
+        **text_quality_counts(text),
     }
 
 
