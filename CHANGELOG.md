@@ -7,7 +7,7 @@ Changes to Commissure core that a solution author may need to act on. A solution
 - **Added:** a new capability a solution may want to adopt, such as a helper graduated to `commissure/patterns/` that replaces code in a recipe.
 - History before 0.3.0 is in git.
 
-## Unreleased
+## 0.6.1
 
 - **Fixed:** `commissure new` makes a project name from any folder name (`My Project (2026)` becomes `My-Project-2026`), where a folder name with spaces was refused; an explicit `--name` is checked as before. Run inside the new folder (`commissure new .`), its hint no longer starts with `cd .`. No recipe changes.
 - **Changed:** A new solution starts with a hand-off for the person creating it: its `README.md` opens with a "Start here" section, `intake/README.md` says what goes in `intake/` and what goes in `docs/`, and `docs/README.md` is no longer created. Existing solutions keep their files. No recipe changes.
