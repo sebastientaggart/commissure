@@ -14,9 +14,12 @@ a container are paragraphs; tables are tab-separated rows (a `colspan` repeats a
 cells, so rows stay rectangular). Whitespace is collapsed except in `<pre>`; `<br>` is a
 line break. Nothing from attributes (links, alt text) enters the text.
 
-Encoding: a byte-order mark, then a declared charset in the first 4 KB, then UTF-8. Bytes
-that do not decode under that encoding are decoded as Windows-1252 instead, with issue
-`encoding_fallback`; they are never dropped or replaced silently.
+Encoding: a byte-order mark (UTF-8, UTF-32, UTF-16), then a declared charset in the first
+4 KB, then UTF-8. Bytes that do not decode under that encoding are decoded as Windows-1252
+instead, with issue `encoding_fallback`; any `U+FFFD` replacement characters or
+non-whitespace C0/C1 control characters (other than tab, LF, CR, and form feed) in the
+extracted text are counted in `metadata` and surfaced as `replacement_chars` / `control_chars`
+warnings, never dropped or replaced silently.
 """
 
 from __future__ import annotations
@@ -29,6 +32,7 @@ from pathlib import Path
 
 from commissure.limits import DEFAULT_LIMITS, LimitExceeded, Limits, check_file_bytes
 from commissure.parse.model import DocBuilder, ParsedDoc, rows_to_text
+from commissure.probe.decoding import decode_bom, text_quality_counts, text_quality_issues
 
 VOID = frozenset(
     [
@@ -198,11 +202,11 @@ class _TreeBuilder(HTMLParser):
 
 
 def decode_html(raw: bytes) -> tuple[str, str, bool]:
-    """`(text, encoding, fell_back)`: BOM, then declared charset, then UTF-8."""
-    for bom, enc in ((codecs.BOM_UTF8, "utf-8"), (codecs.BOM_UTF16_LE, "utf-16-le"),
-                     (codecs.BOM_UTF16_BE, "utf-16-be")):  # fmt: skip
-        if raw.startswith(bom):
-            return raw[len(bom) :].decode(enc, errors="replace"), enc, False
+    """`(text, encoding, fell_back)`: BOM (UTF-8/32/16), then declared charset, then UTF-8."""
+    bom_decoded = decode_bom(raw)
+    if bom_decoded is not None:
+        text, enc = bom_decoded
+        return text, enc, False
     declared = CHARSET_RE.search(raw[:4096])
     enc = "utf-8"
     if declared:
@@ -214,7 +218,8 @@ def decode_html(raw: bytes) -> tuple[str, str, bool]:
     try:
         return raw.decode(enc), enc, False
     except (UnicodeDecodeError, LookupError):
-        # Windows-1252 decodes every byte but five; those five are replaced and counted.
+        # Windows-1252 decodes every byte except five (0x81, 0x8D, 0x8F, 0x90, 0x9D);
+        # those five become U+FFFD and are counted in `replacement_chars`.
         return raw.decode("cp1252", errors="replace"), "cp1252", True
 
 
@@ -427,8 +432,14 @@ def parse_html(path: Path, limits: Limits = DEFAULT_LIMITS) -> ParsedDoc:
     walker = _Walker(b, kind, limits)
     walker.walk(root)
     walker.flush()
-    b.metadata = {**_meta(tree.root), "encoding": encoding, "content_root": kind,
-                  "dropped": dict(sorted(walker.dropped.items()))}  # fmt: skip
+    counts = text_quality_counts(b.build().text)
+    b.metadata = {
+        **_meta(tree.root),
+        "encoding": encoding,
+        "content_root": kind,
+        "dropped": dict(sorted(walker.dropped.items())),
+        **counts,
+    }
     if kind == "body":
         b.issue(
             "content_root_body", detail="no <main> or single <article>; chrome may be in the text"
@@ -437,4 +448,6 @@ def parse_html(path: Path, limits: Limits = DEFAULT_LIMITS) -> ParsedDoc:
         b.issue(
             "encoding_fallback", detail="bytes did not decode as declared; read as Windows-1252"
         )
+    for issue in text_quality_issues(counts):
+        b.issue(**issue)
     return b.build()

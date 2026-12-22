@@ -1,0 +1,31 @@
+{
+  "text_hash": "000fdd27a9ca28731ed7c4c3ac82c4a51b4492341008c4fc9d9bc008d449a689",
+  "outcome": "valid",
+  "reason_code": null,
+  "diagnostics": [],
+  "structure": {
+    "blocks": [
+      {
+        "kind": "document",
+        "start": 0,
+        "end": 30,
+        "status": "readable"
+      }
+    ],
+    "tables": [],
+    "metadata": {
+      "encoding": "utf-8",
+      "bom": false,
+      "chars": 30,
+      "lines": 2,
+      "line_endings": {
+        "crlf": 0,
+        "lf": 2,
+        "cr": 0
+      },
+      "replacement_chars": 0,
+      "control_chars": 0,
+      "nul_chars": 0
+    }
+  }
+}

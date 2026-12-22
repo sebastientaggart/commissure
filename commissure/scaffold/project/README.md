@@ -5,7 +5,7 @@
 This solution was created __DATE__ by `commissure new` and does nothing yet. To build it:
 
 1. **Add documents** to `intake/<batch>/`. `intake/README.md` says what goes there and what goes in `docs/` instead.
-2. **Describe the job** in `docs/notes.md`: what it should do, for whom, and what it should deliver. Unknowns are fine: list them under Open questions.
+2. **Describe the job** in `docs/notes.md`: what it should do, for whom, what it should deliver, and any data or model constraints. Unknowns are fine: list them under Open questions.
 3. **Open your coding agent in this folder** and ask it to investigate, for example: `Investigate this solution: follow .agents/commissure/skills/investigate-solution/SKILL.md.` It reads your notes, profiles your documents, drafts a contract in `AGENTS.md` for your approval, and stops. Then it builds one stage at a time, stopping after each for you to check.
 
 The rest of this file is for whoever runs the solution later. Your agent fills it in as it builds, and replaces this section with what the solution does, for whom, and what it delivers.

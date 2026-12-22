@@ -695,9 +695,14 @@ def test_sanitized_html_handles_unclosed_head_nested_drops_and_deep_nesting():
     assert "leaf" in body
     assert body.count("<div>") == body.count("</div>") <= 64
 
-    # Declared charset (UTF-8 BOM and Windows-1252 meta) decodes without fallback note.
+    # Declared charset (UTF-8 / UTF-32-LE BOM and Windows-1252 meta) decodes without fallback note.
     bom_body, fell_back = render_sanitized_html(b"\xef\xbb\xbf<p>caf\xc3\xa9</p>")
     assert not fell_back and "café" in bom_body
+
+    utf32_body, fell_back = render_sanitized_html(
+        b"\xff\xfe\x00\x00" + "<p>café</p>".encode("utf-32-le")
+    )
+    assert not fell_back and "café" in utf32_body
 
     declared_body, fell_back = render_sanitized_html(b'<meta charset="windows-1252"><p>caf\xe9</p>')
     assert not fell_back and "café" in declared_body

@@ -637,7 +637,21 @@ def _items(
             else:
                 consumed.append(text_row["parse_outcome_id"])
         payloads, up_outcomes, hashes = {}, {}, {}
-        for need in item_needs:
+        if stage.subject == "item":
+            applicable_needs = item_needs
+        else:
+            # A group or run stage may join item stages declared for different roles
+            # (e.g. `needs=("extract_draft", "extract_authority")`). Require each item
+            # need only on items whose role that upstream stage covers; exclude items
+            # whose role matches no item need.
+            applicable_needs = [
+                n
+                for n in item_needs
+                if recipe.stages[n].roles is None or r["role"] in recipe.stages[n].roles
+            ]
+            if reason is None and item_needs and not applicable_needs:
+                reason = "upstream_missing"
+        for need in applicable_needs:
             rec = records[need].get(key)
             if reason is None and (rec is None or rec["fallback"]):
                 # Seen but not valid now (quarantined, skipped), or never run on it.

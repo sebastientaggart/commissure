@@ -30,9 +30,9 @@
     }
   },
   "notes.txt": {
-    "(none)": {
-      "outcome": "skipped",
-      "reason_code": "no_parser"
+    "text": {
+      "outcome": "valid",
+      "reason_code": null
     }
   },
   "quoted_bom.csv": {
@@ -71,6 +71,12 @@
     "pdfplumber": {
       "outcome": "warning",
       "reason_code": "unreadable_pages"
+    }
+  },
+  "unknown.bin": {
+    "(none)": {
+      "outcome": "skipped",
+      "reason_code": "no_parser"
     }
   },
   "workbook.xlsx": {

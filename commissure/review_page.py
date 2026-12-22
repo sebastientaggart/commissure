@@ -71,6 +71,7 @@ INLINE_TYPES = {
     ".gif": "image/gif",
     ".webp": "image/webp",
     ".txt": "text/plain; charset=utf-8",
+    ".md": "text/plain; charset=utf-8",
     ".json": "text/plain; charset=utf-8",
     ".csv": "text/plain; charset=utf-8",
 }

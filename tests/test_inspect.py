@@ -71,6 +71,7 @@ def test_cell_renders_null_as_a_dash():
 
 
 def test_issues_and_outcomes_come_from_the_views(cli, ws_root, source):
+    (source / "raw.bin").write_bytes(b"\x00\x01\x02")
     assert cli.ingest(ws_root, source)[0] == 0
     parsed = cli("run", "--step", "parse", "--workspace", str(ws_root), "--json")
     assert parsed.exit_code == 0, parsed.stdout
@@ -82,17 +83,17 @@ def test_issues_and_outcomes_come_from_the_views(cli, ws_root, source):
         {
             "stage": "parse",
             "outcome": "skipped",
-            "n": 3,
+            "n": 1,
             "version_stale": 0,
             "code_stale": 0,
             "params_stale": 0,
             "input_stale": 0,
         }
     ]
-    assert sum(row["n"] for row in ws["outcomes"] if row["outcome"] == "valid") == 1
-    assert len(ws["issues"]) == 3
+    assert sum(row["n"] for row in ws["outcomes"] if row["outcome"] == "valid") == 4
+    assert len(ws["issues"]) == 1
     assert {row["reason_code"] for row in ws["issues"]} == {"no_parser"}
-    assert all(row["locator"].endswith(".txt") for row in ws["issues"])
+    assert all(row["locator"].endswith(".bin") for row in ws["issues"])
     assert isinstance(ws["issues"][0]["diagnostics"], list)
 
     # Record an LLM call with unknown cost_usd and NULL tokens to verify inspect surfaces
@@ -302,7 +303,7 @@ def test_inspect_filters_run_stage_subject_call_only_errors_limit_and_error_colu
     src.mkdir()
     (src / "good.json").write_text('{"name": "good", "amount": 10}', encoding="utf-8")
     (src / "bad.json").write_text('{"name": "bad", "amount": -5}', encoding="utf-8")
-    (src / "note.txt").write_text("plain text skipped by default parse", encoding="utf-8")
+    (src / "note.bin").write_bytes(b"binary skipped by default parse")
 
     assert cli.ingest(ws_root, src)[0] == 0
     assert cli("run", "--step", "parse", "--workspace", str(ws_root), "--json").exit_code == 0

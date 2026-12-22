@@ -42,6 +42,8 @@ def render(report: dict[str, Any], console: Console) -> None:
         elif "csv" in entry:
             c = entry["csv"]
             _sheet(f"encoding {c['encoding']}, delimiter {c['delimiter']!r}", c, console)
+        elif "text" in entry:
+            _text(entry["text"], console)
 
 
 def _pdf(pdf: dict[str, Any], console: Console) -> None:
@@ -100,3 +102,23 @@ def _sheet(title: str, s: dict[str, Any], console: Console) -> None:
         types = ", ".join(f"{k} {v}" for k, v in c["types"].items()) or "-"
         t.add_row(c["letter"], escape(str(c["header"])), types, _pct(c["null_rate"]))
     console.print(t)
+
+
+def _text(t: dict[str, Any], console: Console) -> None:
+    bom = " (BOM)" if t["bom"] else ""
+    endings = ", ".join(f"{k}={v}" for k, v in t["line_endings"].items() if v) or "none"
+    console.print(
+        f"  {t['size_bytes']} bytes, {t['chars']} chars, {t['lines']} lines;"
+        f" encoding {t['encoding']}{bom}; line endings: {endings}"
+    )
+    counts = []
+    if t["replacement_chars"]:
+        counts.append(f"U+FFFD={t['replacement_chars']}")
+    if t["control_chars"]:
+        counts.append(f"control={t['control_chars']}")
+    if t["nul_chars"]:
+        counts.append(f"NUL={t['nul_chars']}")
+    if counts:
+        console.print(f"  [yellow]anomalies: {', '.join(counts)}[/yellow]")
+    if t["flags"]:
+        console.print(f"  [yellow]flags: {', '.join(t['flags'])}[/yellow]")

@@ -1,1 +1,2 @@
-Counted by extension, not inspected.
+Plain text note.
+Second line.

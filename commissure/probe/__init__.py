@@ -18,8 +18,17 @@ from commissure.limits import DEFAULT_LIMITS, LimitExceeded, Limits
 from commissure.probe.office import probe_docx
 from commissure.probe.pdf import probe_pdf
 from commissure.probe.tabular import probe_csv, probe_xlsx
+from commissure.probe.text import probe_text
 
-INSPECTED = {".pdf": "pdf", ".docx": "docx", ".xlsx": "xlsx", ".xlsm": "xlsx", ".csv": "csv"}
+INSPECTED = {
+    ".pdf": "pdf",
+    ".docx": "docx",
+    ".xlsx": "xlsx",
+    ".xlsm": "xlsx",
+    ".csv": "csv",
+    ".txt": "text",
+    ".md": "text",
+}
 
 
 def _inspect(kind: str, path: Path, sample_rows: int, limits: Limits) -> dict[str, Any]:
@@ -29,6 +38,8 @@ def _inspect(kind: str, path: Path, sample_rows: int, limits: Limits) -> dict[st
         return probe_docx(path, limits=limits)
     if kind == "xlsx":
         return probe_xlsx(path, sample_rows, limits=limits)
+    if kind == "text":
+        return probe_text(path, limits=limits)
     return probe_csv(path, sample_rows, limits=limits)
 
 

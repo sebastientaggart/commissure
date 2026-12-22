@@ -37,7 +37,7 @@ from jinja2 import Environment, FileSystemLoader, select_autoescape
 from markupsafe import Markup, escape
 from pydantic import BaseModel, ValidationError
 
-from commissure import graph
+from commissure import graph, review
 from commissure.deliver.html import (
     _INLINE_BRAND,
     STATIC_DIR,
@@ -49,6 +49,7 @@ from commissure.deliver.html import (
 from commissure.deliver.html import (
     DEFAULT_PAGE_FOOTER as DEFAULT_INTERFACE_FOOTER,
 )
+from commissure.evidence import Evidence
 from commissure.graph import EdgeRow, EntityRow
 from commissure.ingest import check_folder_source, effective_ignore, ingest_folder
 from commissure.limits import Limits, is_limit_quarantine_stale, resolve_limits
@@ -69,6 +70,7 @@ from commissure.recipes import (
     text_parsers,
 )
 from commissure.review_page import ReviewPages
+from commissure.review_page import original_url as _review_original_url
 from commissure.runner import RunCancelled, reap_abandoned, run_plan
 from commissure.search import Hit, search
 from commissure.workspace import (
@@ -156,6 +158,11 @@ class RecordInfo:
     stale: bool
     stale_reasons: tuple[str, ...]
     _outputs_root: Path = field(repr=False)
+
+    @property
+    def fallback(self) -> bool:
+        """True when this record is an earlier valid result kept behind a later quarantine/skip."""
+        return "fallback" in self.stale_reasons
 
     def output_url(self, relative_path: str) -> str | None:
         """Return `/outputs/<stage>/<run_id>/<relative_path>` when that output file exists."""
@@ -251,16 +258,49 @@ class InterfaceView(_CurrentQueries):
     # other render (after an action, a poll swap): state a recipe needs must not live here.
     query: Mapping[str, str] = field(default_factory=lambda: MappingProxyType({}))
     _recipe_name: str = field(repr=False, default="")
+    _recipe: Recipe | None = field(repr=False, default=None)
     _records_by_stage: Mapping[str, tuple[RecordInfo, ...]] = field(
         default_factory=dict, repr=False
     )
 
-    def records(self, stage: str) -> tuple[RecordInfo, ...]:
-        """Return current deserialized records for `stage` (short or qualified stage name)."""
+    def records(self, stage: str, *, include_fallback: bool = False) -> tuple[RecordInfo, ...]:
+        """Return current deserialized records for `stage` (short or qualified stage name).
+
+        By default excludes fallback records (earlier valid results kept behind a later
+        quarantine or skip) so dashboards agree with downstream stages. Pass
+        `include_fallback=True` to include them (marked `record.fallback`).
+        """
         if stage in self._records_by_stage:
-            return self._records_by_stage[stage]
-        qualified = f"{self._recipe_name}.{stage}"
-        return self._records_by_stage.get(qualified, ())
+            rows = self._records_by_stage[stage]
+        else:
+            qualified = f"{self._recipe_name}.{stage}"
+            rows = self._records_by_stage.get(qualified, ())
+        if include_fallback:
+            return rows
+        return tuple(r for r in rows if not r.fallback)
+
+    def original_url(self, evidence: Evidence) -> str:
+        """URL on `commissure serve`'s `/review` routes that displays `evidence`'s original best."""
+        return _review_original_url(
+            evidence.item_version_id,
+            evidence.locator or "",
+            evidence.page,
+        )
+
+    def review_report(self) -> dict[str, Any]:
+        """Current review summary (`samples`, `spot_checks`, `lines`), read-only.
+
+        Same shape as `ctx.review_report()` (`commissure.review.client_summary`). Returns an
+        empty summary when the workspace is not initialized yet.
+        """
+        db_path = self.workspace_root / DB_NAME
+        if not db_path.is_file():
+            return {"samples": [], "spot_checks": [], "lines": []}
+        conn = _open_current(db_path)
+        try:
+            return review.client_summary(conn, self._recipe)
+        finally:
+            conn.close()
 
 
 @dataclass(frozen=True)
@@ -871,7 +911,18 @@ def _compute_stage_status(
         uses_llm=bool(stage.params.get("model")),
     )
 
-    missing_needs = [n for n in stage.needs if usable_record_counts.get(n, 0) == 0]
+    scope_roles = {ci["role"] for ci in scope_items}
+    missing_needs = [
+        n
+        for n in stage.needs
+        if usable_record_counts.get(n, 0) == 0
+        and (
+            stage.subject == "item"
+            or recipe.stages[n].subject != "item"
+            or recipe.stages[n].roles is None
+            or bool(scope_roles & set(recipe.stages[n].roles))
+        )
+    ]
     if scope_items and missing_needs:
         return mk(status="blocked", summary=f"Run {', '.join(missing_needs)} first"), recs
 
@@ -1004,6 +1055,7 @@ def build_view(
             busy=busy,
             interrupted_step=None,
             _recipe_name=recipe.name,
+            _recipe=recipe,
             _records_by_stage=MappingProxyType({}),
         )
 
@@ -1196,6 +1248,7 @@ def build_view(
             busy=busy,
             interrupted_step=interrupted_step,
             _recipe_name=recipe.name,
+            _recipe=recipe,
             _records_by_stage=MappingProxyType(records_by_stage),
         )
     finally:

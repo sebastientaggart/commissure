@@ -19,6 +19,7 @@ def test_help_lists_promised_commands(cli):
     assert cli("--help").exit_code == 0
     for command in (
         "probe",
+        "model",
         "run",
         "inspect",
         "recon",
@@ -29,6 +30,7 @@ def test_help_lists_promised_commands(cli):
         "agent-kit",
     ):
         assert cli(command, "--help").exit_code == 0, command
+    assert cli("model", "check", "--help").exit_code == 0
 
 
 def test_inspect_without_a_workspace_is_a_usage_error(cli, tmp_path, monkeypatch):

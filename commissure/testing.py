@@ -26,6 +26,8 @@ from __future__ import annotations
 
 import json
 import shutil
+import urllib.parse
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
@@ -342,6 +344,48 @@ class Pipeline:
         if "--json" not in args:
             cmd.append("--json")
         return self._invoke_json(*cmd)
+
+    def render(
+        self,
+        path: str = "/",
+        *,
+        query: Mapping[str, str] | None = None,
+    ) -> str:
+        """Render the bound recipe's `INTERFACE` in-process, read-only, with no server or port.
+
+        Uses the same `InterfaceApp` view building, page shell, and external-resource guard
+        that `commissure serve` runs. Raises `RecipeError` when the recipe defines no
+        `INTERFACE`, propagates exceptions raised by `INTERFACE.render`, and raises
+        `RuntimeError` on any non-200 HTTP response (such as a 404 or an external-resource
+        refusal).
+        """
+        if self.recipe is None:
+            raise ValueError("Pipeline has no bound recipe folder")
+        if not isinstance(path, str) or not path.startswith("/"):
+            raise ValueError(f"path must start with '/', got {path!r}")
+        split = urllib.parse.urlsplit(path)
+        if split.scheme or split.netloc:
+            raise ValueError(f"path must be a relative path without host or scheme, got {path!r}")
+        pairs = urllib.parse.parse_qsl(split.query, keep_blank_values=True)
+        if query:
+            for key, value in query.items():
+                pairs.append((str(key), str(value)))
+        target = urllib.parse.urlunsplit(
+            ("", "", split.path or "/", urllib.parse.urlencode(pairs), "")
+        )
+
+        from commissure.serve import InterfaceApp
+
+        app_instance = InterfaceApp(self.workspace, self.recipe)
+        resp = app_instance.handle("GET", target, {})
+        body_text = (
+            resp.file.read_text(encoding="utf-8", errors="replace")
+            if resp.file is not None
+            else resp.body.decode("utf-8", errors="replace")
+        )
+        if resp.status != 200:
+            raise RuntimeError(f"GET {target} returned HTTP {resp.status}: {body_text.strip()}")
+        return body_text
 
 
 def _discover_recipe(test_path: Path) -> Path | None:

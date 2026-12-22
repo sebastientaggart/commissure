@@ -77,8 +77,8 @@ def test_fixture_folder_outcomes(parsed, ws_root):
         for k in ("status", "discovered", "valid", "warning", "quarantined", "skipped", "unchanged")
     } == {
         "status": "succeeded",
-        "discovered": 10,
-        "valid": 1,
+        "discovered": 11,
+        "valid": 2,
         "warning": 6,
         "quarantined": 2,
         "skipped": 1,
@@ -98,16 +98,17 @@ def test_fixture_folder_outcomes(parsed, ws_root):
         "broken.pdf": ("quarantined", "parse_error", False),
         "mixed.pdf": ("warning", "full_page_image_under_text,unreadable_pages", True),
         "native.pdf": ("warning", "full_page_image_under_text", True),
-        "notes.txt": ("skipped", "no_parser", False),
+        "notes.txt": ("valid", None, True),
         "quoted_bom.csv": ("warning", "ragged_rows", True),
         "report.docx": ("valid", None, True),
         "scanned.pdf": ("quarantined", "no_readable_text,unreadable_pages", False),
         "table.csv": ("warning", "ragged_rows", True),
         "type3.pdf": ("warning", "unreadable_pages", True),
+        "unknown.bin": ("skipped", "no_parser", False),
         "workbook.xlsx": ("warning", "uncached_formulas", True),
     }
     run = q(ws_root, "SELECT * FROM runs WHERE id = ?", parsed["run_id"])[0]
-    assert (run["valid"], run["warning"], run["quarantined"], run["skipped"]) == (1, 6, 2, 1)
+    assert (run["valid"], run["warning"], run["quarantined"], run["skipped"]) == (2, 6, 2, 1)
 
 
 def test_unreadable_pages_never_reach_text(parsed, ws_root):
@@ -156,7 +157,7 @@ def test_fts_indexes_text_and_hits_map_to_blocks(parsed, ws_root):
 def test_rerun_with_no_changes_creates_no_rows(cli, parsed, ws_root):
     before = (count(ws_root, "extracted_text"), count(ws_root, "outcomes"))
     code, report = parse(cli, ws_root)
-    assert (code, report["status"], report["unchanged"]) == (0, "noop", 10)
+    assert (code, report["status"], report["unchanged"]) == (0, "noop", 11)
     assert (count(ws_root, "extracted_text"), count(ws_root, "outcomes")) == before
 
 
@@ -220,11 +221,11 @@ def test_metadata_only_pdf_change_is_reported_as_metadata_only(cli, parsed, ws_r
 def test_limit_resumes_without_loss_or_double_count(cli, ws_root, corpus):
     cli.ingest(ws_root, corpus)
     code, first = parse(cli, ws_root, "--limit", "3")
-    assert (code, first["remaining"]) == (0, 7)
+    assert (code, first["remaining"]) == (0, 8)
     assert first["valid"] + first["warning"] + first["quarantined"] + first["skipped"] == 3
     code, second = parse(cli, ws_root)
     assert (second["unchanged"], second["remaining"]) == (3, 0)
-    assert count(ws_root, "outcomes") == 10
+    assert count(ws_root, "outcomes") == 11
     dupes = q(
         ws_root,
         "SELECT item_version_id FROM outcomes GROUP BY item_version_id, stage HAVING count(*) > 1",
@@ -423,7 +424,7 @@ def test_new_parser_version_reextracts_and_becomes_current(cli, parsed, ws_root)
     ws.close()
     texts_before = count(ws_root, "extracted_text")
     code, report = parse(cli, ws_root)
-    assert (code, report["unchanged"]) == (0, 1)  # only notes.txt, which has no parser
+    assert (code, report["unchanged"]) == (0, 1)  # only unknown.bin, which has no parser
     assert count(ws_root, "extracted_text") == texts_before * 2
     current = q(ws_root, "SELECT parser_version, stale FROM current_text")
     assert current and all(r["parser_version"] != "old" and r["stale"] == 0 for r in current)

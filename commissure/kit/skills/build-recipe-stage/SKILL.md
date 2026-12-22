@@ -152,9 +152,17 @@ renders records and produces no outputs. Do not run `commissure run` for it.
 - A read-only form (a search box) is a GET form to `/`; `render` reads its fields from
   `view.query` and answers with `view.search()`, `view.entities()`, `view.edges()`. Writes
   stay POST actions. `view.query` is empty on any render after an action.
-- Put the mount in `recipe/interface.py` and `templates/interface.html.j2`, and test
-  against the real HTTP server (CSRF, actions, layout). If core is missing a public helper,
-  stop and propose it; don't call private `ctx._*` APIs.
+- Use `view.original_url(ev)` for links to originals (never hand-build `/review/...` URLs),
+  `view.review_report()` for review error rates, and `commissure.patterns.html`
+  (`quote_html`, `bar_list`, `review_summary_html`) instead of hand-assembling those HTML
+  fragments. `view.records(stage)` excludes fallback records by default so dashboards agree
+  with stages (pass `include_fallback=True` only when intentionally showing stale fallbacks).
+  Keep cross-role comparisons in a `group` or `run` stage (`needs=("stage_a", "stage_b")`),
+  not inside `INTERFACE.render`.
+- Put the mount in `recipe/interface.py` and `templates/interface.html.j2`. Test the rendered
+  page (empty state, populated rows, `query={...}`, zero external URLs) with
+  `commissure_run.render("/")`; test POST actions and CSRF against the real HTTP server. If
+  core is missing a public helper, stop and propose it; don't call private `ctx._*` APIs.
 
 ## Boundaries
 
