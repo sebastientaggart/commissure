@@ -47,3 +47,24 @@ jobs:
 
       - name: Publish to PyPI
         run: uv publish --trusted-publishing always
+
+  # Only after PyPI has the version: a GitHub Release means it is installable. Its notes are the
+  # version's CHANGELOG section, which scripts/release.sh gives an "Issues closed" line.
+  github-release:
+    needs: publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Create the GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=${GITHUB_REF_NAME#v}
+          awk -v h="## $version" '/^## /{if (p) exit; p = ($0 == h); next}
+            p && NF {while (b > 0) {print ""; b--}; print; s = 1; next} p && s {b++}' CHANGELOG.md >notes.md
+          test -s notes.md || { echo "CHANGELOG.md has no \"## $version\""; exit 1; }
+          gh release create "$GITHUB_REF_NAME" --verify-tag --title "$version" --notes-file notes.md

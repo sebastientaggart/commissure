@@ -4,7 +4,7 @@ name: CI
 # Markdown inside commissure/ (templates, the agent kit, vendored licenses) ships and is tested.
 on:
   push:
-    branches: [main]
+    branches: [main, dev]
     paths-ignore:
       - "*.md"
       - "docs/**/*.md"
