@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 import sys
 from pathlib import Path
+from types import MappingProxyType
 
 from commissure.scaffold import scaffold_solution
 from commissure.testing import Pipeline
@@ -377,7 +379,7 @@ INTERFACE = Interface(title="Demo", render=render_ui, actions={"ingest_folder": 
     run = Pipeline(sol / "workspace", recipe_dir)
     empty_html = run.render("/")
     assert 'action="/actions/ingest_folder"' in empty_html
-    assert 'name="csrf_token"' in empty_html
+    assert re.search(r'name="csrf_token"\s+value="[^"]+"', empty_html)
     assert "No rows yet" in empty_html
     assert page_external_resource_count(empty_html) == 0
     assert not run.workspace.exists()
@@ -388,10 +390,10 @@ INTERFACE = Interface(title="Demo", render=render_ui, actions={"ingest_folder": 
     ctx = ActionContext(run.workspace, recipe)
 
     with pytest.raises(ActionError, match="Enter a folder name inside intake/."):
-        action(ctx, {"batch": "../outside"})
+        action(ctx, MappingProxyType({"batch": "../outside"}))
     assert not run.workspace.exists()
 
-    msg = action(ctx, {"batch": "comments", "run_now": "1"})
+    msg = action(ctx, MappingProxyType({"batch": "comments", "run_now": "1"}))
     assert msg == "Ingested intake/comments (1 added)."
     assert list(run.records("extract")) == ["c1.json"]
     assert run.records("extract")["c1.json"].payload == {"locator": "c1.json"}

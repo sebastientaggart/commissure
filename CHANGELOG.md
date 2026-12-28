@@ -9,7 +9,7 @@ Changes to Commissure core that a solution author may need to act on. A solution
 
 ## Unreleased
 
-- **Changed:** The agent kit, after `uv run commissure agent-kit`. `build-recipe-stage` and the Solution Guide ("Testing a Solution") now document testing `INTERFACE.actions` in-process with `ActionContext(commissure_run.workspace, commissure_run.load())` (from `commissure.api`) and checking rendered `<form action="/actions/...">` and `csrf_token` fields with `Pipeline.render("/")`, instead of spinning up `commissure.serve` internals or re-testing core's HTTP `403` CSRF gate. No recipe or test API changes.
+- **Changed:** The agent kit, after `uv run commissure agent-kit`. `build-recipe-stage` and the Solution Guide ("Testing a Solution") now document testing `INTERFACE.actions` in-process with `ActionContext(run.workspace, run.load())` (from `commissure.api`) and a `MappingProxyType` form (copying `recipe/` into `tmp_path` when an action reads `ctx.solution_dir`) and checking rendered `<form action="/actions/...">` and non-empty `csrf_token` `value` attributes with `Pipeline.render("/")`, instead of spinning up `commissure.serve` internals or re-testing core's HTTP `403` CSRF gate. Solutions whose tests currently import `commissure.serve` (`InterfaceApp`, `make_server`) can replace that helper with the documented pattern. No recipe or test API changes.
 
 ## 0.6.2
 
