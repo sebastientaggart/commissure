@@ -7,7 +7,9 @@ Changes to Commissure core that a solution author may need to act on. A solution
 - **Added:** a new capability a solution may want to adopt, such as a helper graduated to `commissure/patterns/` that replaces code in a recipe.
 - History before 0.3.0 is in git.
 
-## Unreleased
+## 0.6.3
+
+Issues closed: #36, #37, #38.
 
 - **Added:** `withdraws` currency verb in `commissure.patterns.currency` (`VERB_STATUS["withdraws"] = "withdrawn"`, `FINALITY` ordered `stays < supersedes < withdraws < vacates`, included in `CURRENCY_VERBS` so `resolve_currency`, `deciding_edge`, and `deciding_actors` handle withdrawals without misstating them as supersessions). No `withdrawn_external` status; freshness-stamp contradiction and undated-action rules apply as for other verbs. No recipe API changes; run `uv run commissure agent-kit` for the updated guide wording.
 - **Added:** `commissure.patterns.clearance` (also re-exported from `commissure.patterns`) for checking drafts against a corpus of authorities or solicitations for compliance obligations: `find_obligations` / `Obligation` / `Anchor` (duty statements anchored only by parsed citations, never prose keywords), `find_replacement_claims` / `ReplacementClaim` (informal prose replacement/update claims with `formal: bool` and optional title matching), `precedent` / `Precedent` (precedent-table rows over `resolve_currency` and `lineage`, including `"withdrawn"` and counter-evidence), and `Finding` / `rollup`. All clearance models are frozen Pydantic `BaseModel`s (`extra="forbid"`) so core's evidence checker walks and indexes their `Evidence` directly, and recipes can subclass `Precedent` or `Finding` to extend statuses or narrow codes. No recipe API changes; run `uv run commissure agent-kit` for the updated guide wording.
