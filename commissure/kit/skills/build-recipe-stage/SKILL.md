@@ -160,9 +160,15 @@ renders records and produces no outputs. Do not run `commissure run` for it.
   Keep cross-role comparisons in a `group` or `run` stage (`needs=("stage_a", "stage_b")`),
   not inside `INTERFACE.render`.
 - Put the mount in `recipe/interface.py` and `templates/interface.html.j2`. Test the rendered
-  page (empty state, populated rows, `query={...}`, zero external URLs) with
-  `commissure_run.render("/")`; test POST actions and CSRF against the real HTTP server. If
-  core is missing a public helper, stop and propose it; don't call private `ctx._*` APIs.
+  page (empty state, populated rows, `query={...}`, form `action="/actions/..."` and non-empty
+  `csrf_token` `value`, zero external URLs) with `commissure_run.render("/")`. Test
+  `INTERFACE.actions` in-process with `ActionContext(run.workspace, run.load())` and a read-only
+  `MappingProxyType` form (`ActionError` on bad input, workspace and rendered state on valid
+  input); when an action reads `ctx.solution_dir` (such as `intake/<batch>`), copy `recipe/`
+  into `tmp_path` beside synthetic fixtures and bind `Pipeline(tmp / "workspace", copied_recipe)`
+  so tests never depend on the real `intake/`. Core owns and tests HTTP 403 CSRF rejection and
+  the server shell, so do not spin up `commissure.serve` internals in solution tests. If core is
+  missing a public helper, stop and propose it; don't call private `ctx._*` APIs.
 
 ## Boundaries
 

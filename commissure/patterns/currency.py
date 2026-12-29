@@ -1,4 +1,4 @@
-"""Currency of authorities: which actions supersede, stay, or vacate them, and when.
+"""Currency of authorities: which actions supersede, stay, withdraw, or vacate them, and when.
 
 A corpus of authorities (regulations, rules, guidance issuances, any instrument that later
 instruments act on) answers "is this still in effect, and since when?" from dated actions
@@ -30,10 +30,16 @@ from commissure.records import Diagnostic
 if TYPE_CHECKING:
     from commissure.recipes import Item
 
-VERB_STATUS: dict[str, str] = {"supersedes": "superseded", "stays": "stayed", "vacates": "vacated"}
-# On a same-day tie the most final action decides: a vacatur ends the authority outright, a
-# supersession replaces it, a stay only suspends it.
-FINALITY: dict[str, int] = {"stays": 0, "supersedes": 1, "vacates": 2}
+VERB_STATUS: dict[str, str] = {
+    "supersedes": "superseded",
+    "stays": "stayed",
+    "withdraws": "withdrawn",
+    "vacates": "vacated",
+}
+# On a same-day tie the most final action decides: a vacatur (court order) ends the
+# authority outright, a withdrawal ends it without replacing it, a supersession replaces
+# it, and a stay only suspends it.
+FINALITY: dict[str, int] = {"stays": 0, "supersedes": 1, "withdraws": 2, "vacates": 3}
 CURRENCY_VERBS = frozenset(VERB_STATUS)
 AMENDS = "amends"
 
@@ -46,7 +52,7 @@ class Action:
     """One currency claim on a target: ``source_key`` ``verb`` it, effective on a date."""
 
     source_key: str
-    verb: str  # supersedes, stays, vacates, or amends
+    verb: str  # supersedes, stays, withdraws, vacates, or amends
     effective_date: date | None = None
 
 
@@ -80,7 +86,7 @@ def resolve_currency(
       exists (flag ``undated_action``): an action of unknown date cannot be ordered after
       one of known date.
     - Actions dated the same day as the decider are ordered by finality (vacates over
-      supersedes over stays), then by source key, and the tie is flagged
+      withdraws over supersedes over stays), then by source key, and the tie is flagged
       ``same_day_actions`` with every action named, so a reviewer sees it.
     - A supersession by an identity the corpus does not hold (``source_held``) is
       ``superseded_external``.

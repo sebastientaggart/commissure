@@ -24,7 +24,7 @@ This file holds the rules for working on Commissure core. **Read [`commissure/ki
 
 ## 2. Core-Only Rules
 
-1. **Git hygiene:** Day-to-day work happens directly on `dev`; `main` only receives release PRs from `dev`. Commits must be signed (both branches are protected).
+1. **Git hygiene:** Day-to-day work happens directly on `dev`; `main` only receives release PRs from `dev`. Commits must be signed (both branches are protected). Core work opens no issues: commit messages and `CHANGELOG.md` are the public record, so a commit body says why when the subject can't, and a **Fixed** entry names the symptom a solution would have seen. Issues come only from outside (solution agents' upstream requests, other developers). A commit that resolves one mentions it as `(#N)`; one that only advances it says `Refs #N`.
 2. **Third-party licenses:** Core runtime dependencies and vendored browser assets use only the licenses allowed in `commissure/tools/licenses.toml` (MIT, BSD, Apache-2.0, ISC, and kin). Weak copyleft (LGPL, MPL) enters only as an optional extra that `commissure/` never imports (`commissure[docx]`), with a recorded exception. Strong copyleft (GPL, AGPL), source-available (SSPL, BUSL), and unlicensed code never enter. Before adding or upgrading a dependency or vendored file, check its license, including native libraries bundled in binary wheels (`*.dist-info/licenses/`), which package metadata does not describe; record anything outside the allowlist as an exception, and only on the operator's decision. `tests/test_licenses.py` enforces the register. Answer license questions ("what non-MIT licenses do you use?") by running `commissure licenses` (`--json`) and citing its exceptions, never from memory or raw metadata.
 3. **The kit is versioned with core:** A change to `commissure/api.py`, the CLI, or a rule recipes follow updates `commissure/kit/` in the same commit.
 
@@ -47,4 +47,6 @@ Rules:
 
 ## 4. Releasing Core
 
-Bump `version` in `pyproject.toml`, move the `CHANGELOG.md` **Unreleased** entries under the new version (with an **Upgrading** entry for anything a recipe must change), merge the release PR from `dev` to `main`, and tag `v<version>` on `main`. The tag's workflow (`.github/workflows/release.yml`) tests, builds, and publishes to PyPI. Versions are `0.x`: a minor release may break recipes, a patch release never does (solutions depend on `commissure~=X.Y.Z`).
+Entries go under `## Unreleased` in `CHANGELOG.md` as changes land (with an **Upgrading** entry for anything a recipe must change).
+
+To release, run `scripts/release.sh X.Y.Z` on `dev`: it bumps the version, turns `## Unreleased` into `## X.Y.Z` with the issues it closes, and opens the release PR to `main`, whose `Closes #N` lines close those issues on merge. After the merge, the operator runs `scripts/release.sh tag`, which signs and pushes `v<version>` on `main`. The tag's workflow (`.github/workflows/release.yml`) tests, builds, publishes to PyPI, and creates the GitHub Release from the CHANGELOG section. Don't do these steps by hand. Versions are `0.x`: a minor release may break recipes, a patch release never does (solutions depend on `commissure~=X.Y.Z`).

@@ -323,7 +323,7 @@ EdgeSpec(kind="about", source_item_key=item.key, target_entity_key=("topic", "co
 
 The example solution does this: each topic is a `Mention` with checked evidence in the payload and an `about` edge backed by it, each position a `states` edge backed by its `position_evidence`, and `recipe/interface.py` reads them back and draws them. `view.edges(kind="about", target_key=("topic", t))` names the comments, and each edge's `source_item_key` is the `subject_key` of the comment's record. A run stage that copies `Evidence` unchanged from upstream records into its payload can back its edges with it too (`patterns.currency.Link(backed_by=...)` passes it through).
 
-**Authorities in effect.** When the graph tracks instruments that supersede, stay, vacate, or amend each other, use `commissure.patterns.currency` instead of writing the rules again. Its module docstring states them: `resolve_currency`, `supersession_date`, `merge_claims` (one edge per source, kind, and target, never without evidence), `lineage` and `deciding_actors`, and `graph_rows`. The recipe keeps its own identities, payload schemas, and domain exemptions. A run stage that merges claims across files keeps the merged edges in its payload with `Evidence` copied unchanged from upstream records, which core accepts:
+**Authorities in effect.** When the graph tracks instruments that supersede, stay, withdraw, vacate, or amend each other, use `commissure.patterns.currency` instead of writing the rules again. Its module docstring states them: `resolve_currency`, `supersession_date`, `merge_claims` (one edge per source, kind, and target, never without evidence), `lineage` and `deciding_actors`, and `graph_rows`. The recipe keeps its own identities, payload schemas, and domain exemptions. A run stage that merges claims across files keeps the merged edges in its payload with `Evidence` copied unchanged from upstream records, which core accepts:
 
 ```python
 from datetime import date
@@ -375,7 +375,7 @@ Stage(
 )
 ```
 
-`resolve_currency` and `lineage` then read the merged edges to decide which rules are in effect and whether a citation was already dead when it was made.
+`resolve_currency` and `lineage` then read the merged edges to decide which rules are in effect and whether a citation was already dead when it was made. For a draft checked against that corpus (or a solicitation checked for compliance obligations), `commissure.patterns.clearance` builds precedent rows (`precedent`, `Precedent`), coded findings (`Finding`, `rollup`), obligation statements anchored only by parsed citations (`find_obligations`, `Obligation`, `Anchor`), and prose replacement claims (`find_replacement_claims`, `ReplacementClaim`) as frozen Pydantic models whose `Evidence` core checks and indexes directly.
 
 ---
 
@@ -551,6 +551,8 @@ def test_extract_and_tally(commissure_run):
 ```
 
 For a module-scoped pipeline (`tmp_path_factory`), build `Pipeline(tmp / "workspace", ROOT / "recipe")` directly (`from commissure.testing import Pipeline`). Its methods are `.load()`, `.ingest(source, role="corpus", *flags)`, `.parse(parser=None, *flags)`, `.stage(name, *flags)`, `.steps(*names)`, `.records(stage)`, `.review(subcommand, *args, reviewer=None)`, `.render(path="/", *, query=None)`, and `.workspace`. `.render(...)` renders the recipe's `INTERFACE` in-process and read-only (no server or port), using the same `InterfaceView` and external-resource guard as `commissure serve` — pass `query={"q": "..."}` for GET forms, and call it before any run to test the empty state. None of the CLI methods assert on `.exit_code`, so a test can check for failure codes (`1`, `2`, `3`) directly.
+
+To test `INTERFACE.actions` without importing `commissure.serve` internals or starting an HTTP server, check that `.render("/")` emits the expected `<form action="/actions/...">` and a `csrf_token` field with a non-empty `value`, then call the registered handler in-process with `ActionContext(run.workspace, run.load())` (`ActionContext` and `ActionError` are in `commissure.api`) and a read-only `MappingProxyType(form)` (matching what `commissure serve` passes): assert `ActionError` on bad input and check `.records(...)` and `.render("/")` afterwards. When an action reads `ctx.solution_dir` (such as `intake/<batch>`), copy `recipe/` into `tmp_path` beside synthetic fixtures and bind `Pipeline(tmp / "workspace", copied_recipe)`, since `commissure_run.load()` points `ctx.solution_dir` at the real solution directory. Core enforces and tests HTTP `403` CSRF rejection before recipe code runs, so solution tests do not need to re-test it.
 
 ---
 

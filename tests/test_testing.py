@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 import sys
 from pathlib import Path
+from types import MappingProxyType
 
 from commissure.scaffold import scaffold_solution
 from commissure.testing import Pipeline
@@ -304,3 +306,95 @@ INTERFACE = Interface(title="Search UI", render=render_ui)
         run.render("/", query={"q": "cdn"})
     with pytest.raises(RuntimeError, match="HTTP 404"):
         run.render("/does-not-exist")
+
+
+def test_interface_actions_testable_with_public_surface_only(tmp_path):
+    """Solution tests cover INTERFACE.actions with commissure.api + Pipeline, no serve internals."""
+    import pytest
+
+    from commissure.api import ActionContext, ActionError, page_external_resource_count
+
+    sol = tmp_path / "sol"
+    recipe_dir = sol / "recipe"
+    recipe_dir.mkdir(parents=True)
+    comments = sol / "intake" / "comments"
+    comments.mkdir(parents=True)
+    (comments / "c1.json").write_text(json.dumps({"body": "hello world"}), encoding="utf-8")
+
+    (recipe_dir / "recipe.py").write_text(
+        """from __future__ import annotations
+
+from collections.abc import Mapping
+from html import escape
+from pydantic import BaseModel, ConfigDict
+
+from commissure.api import (
+    ActionContext,
+    ActionError,
+    Interface,
+    InterfaceView,
+    Item,
+    RunContext,
+    Stage,
+)
+
+
+class Row(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    locator: str
+
+
+def extract(ctx: RunContext, item: Item) -> Row:
+    return Row(locator=item.locator)
+
+
+def render_ui(view: InterfaceView) -> str:
+    rows = [rec.payload.locator for rec in view.records("extract")]
+    items = "".join(f"<li>{escape(r)}</li>" for r in rows) or "<li>No rows yet</li>"
+    return (
+        f'<form method="post" action="/actions/ingest_folder">'
+        f'<input type="hidden" name="csrf_token" value="{escape(view.csrf_token)}">'
+        '<input name="batch" type="text">'
+        '<button type="submit">Ingest</button>'
+        f"</form><ul>{items}</ul>"
+    )
+
+
+def ingest_folder(ctx: ActionContext, form: Mapping[str, str]) -> str:
+    batch = form.get("batch", "").strip()
+    if not batch or "/" in batch or ".." in batch:
+        raise ActionError("Enter a folder name inside intake/.")
+    ing = ctx.ingest(ctx.solution_dir / "intake" / batch, role="corpus")
+    if form.get("run_now"):
+        ctx.run_pipeline()
+    return f"Ingested intake/{batch} ({ing.added} added)."
+
+
+STAGES = [Stage("extract", extract, schema=Row, text="default")]
+INTERFACE = Interface(title="Demo", render=render_ui, actions={"ingest_folder": ingest_folder})
+""",
+        encoding="utf-8",
+    )
+
+    run = Pipeline(sol / "workspace", recipe_dir)
+    empty_html = run.render("/")
+    assert 'action="/actions/ingest_folder"' in empty_html
+    assert re.search(r'name="csrf_token"\s+value="[^"]+"', empty_html)
+    assert "No rows yet" in empty_html
+    assert page_external_resource_count(empty_html) == 0
+    assert not run.workspace.exists()
+
+    recipe = run.load()
+    assert recipe.interface is not None
+    action = recipe.interface.actions["ingest_folder"]
+    ctx = ActionContext(run.workspace, recipe)
+
+    with pytest.raises(ActionError, match="Enter a folder name inside intake/."):
+        action(ctx, MappingProxyType({"batch": "../outside"}))
+    assert not run.workspace.exists()
+
+    msg = action(ctx, MappingProxyType({"batch": "comments", "run_now": "1"}))
+    assert msg == "Ingested intake/comments (1 added)."
+    assert list(run.records("extract")) == ["c1.json"]
+    assert run.records("extract")["c1.json"].payload == {"locator": "c1.json"}
+    assert "<li>c1.json</li>" in run.render("/")
