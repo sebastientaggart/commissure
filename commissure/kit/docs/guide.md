@@ -323,7 +323,7 @@ EdgeSpec(kind="about", source_item_key=item.key, target_entity_key=("topic", "co
 
 The example solution does this: each topic is a `Mention` with checked evidence in the payload and an `about` edge backed by it, each position a `states` edge backed by its `position_evidence`, and `recipe/interface.py` reads them back and draws them. `view.edges(kind="about", target_key=("topic", t))` names the comments, and each edge's `source_item_key` is the `subject_key` of the comment's record. A run stage that copies `Evidence` unchanged from upstream records into its payload can back its edges with it too (`patterns.currency.Link(backed_by=...)` passes it through).
 
-**Authorities in effect.** When the graph tracks instruments that supersede, stay, vacate, or amend each other, use `commissure.patterns.currency` instead of writing the rules again. Its module docstring states them: `resolve_currency`, `supersession_date`, `merge_claims` (one edge per source, kind, and target, never without evidence), `lineage` and `deciding_actors`, and `graph_rows`. The recipe keeps its own identities, payload schemas, and domain exemptions. A run stage that merges claims across files keeps the merged edges in its payload with `Evidence` copied unchanged from upstream records, which core accepts:
+**Authorities in effect.** When the graph tracks instruments that supersede, stay, withdraw, vacate, or amend each other, use `commissure.patterns.currency` instead of writing the rules again. Its module docstring states them: `resolve_currency`, `supersession_date`, `merge_claims` (one edge per source, kind, and target, never without evidence), `lineage` and `deciding_actors`, and `graph_rows`. The recipe keeps its own identities, payload schemas, and domain exemptions. A run stage that merges claims across files keeps the merged edges in its payload with `Evidence` copied unchanged from upstream records, which core accepts:
 
 ```python
 from datetime import date
@@ -375,7 +375,7 @@ Stage(
 )
 ```
 
-`resolve_currency` and `lineage` then read the merged edges to decide which rules are in effect and whether a citation was already dead when it was made.
+`resolve_currency` and `lineage` then read the merged edges to decide which rules are in effect and whether a citation was already dead when it was made. For a draft checked against that corpus (or a solicitation checked for compliance obligations), `commissure.patterns.clearance` builds precedent rows (`precedent`, `Precedent`), coded findings (`Finding`, `rollup`), obligation statements anchored only by parsed citations (`find_obligations`, `Obligation`, `Anchor`), and prose replacement claims (`find_replacement_claims`, `ReplacementClaim`) as frozen Pydantic models whose `Evidence` core checks and indexes directly.
 
 ---
 

@@ -80,6 +80,68 @@ def test_amendments_mark_without_deciding_and_unknown_verbs_raise():
         resolve_currency("X", [Action("A", "repeals", D1)])
 
 
+def test_withdraws_decides_withdrawn_and_orders_between_supersedes_and_vacates():
+    # A withdrawal decides withdrawn with its effective date; never withdrawn_external.
+    w = resolve_currency(
+        "DOC-A",
+        [Action("DOC-B", "withdraws", D1)],
+        source_held=lambda _k: False,
+    )
+    assert (w.status, w.effective_date, w.by, w.flags) == ("withdrawn", D1, "DOC-B", ())
+
+    # Latest dated action decides: later supersession overrides earlier withdrawal, and vice versa.
+    later_sup = resolve_currency(
+        "DOC-A",
+        [Action("DOC-B", "withdraws", D1), Action("DOC-C", "supersedes", D2)],
+    )
+    assert (later_sup.status, later_sup.effective_date, later_sup.by) == ("superseded", D2, "DOC-C")
+    later_wd = resolve_currency(
+        "DOC-A",
+        [Action("DOC-B", "supersedes", D1), Action("DOC-C", "withdraws", D2)],
+    )
+    assert (later_wd.status, later_wd.effective_date, later_wd.by) == ("withdrawn", D2, "DOC-C")
+
+    # Same-day finality: vacates > withdraws > supersedes > stays, always flagged same_day_actions.
+    wd_vs_sup = resolve_currency(
+        "DOC-A",
+        [Action("Z-SUP", "supersedes", D1), Action("A-WD", "withdraws", D1)],
+    )
+    assert (wd_vs_sup.status, wd_vs_sup.by, wd_vs_sup.flags) == (
+        "withdrawn",
+        "A-WD",
+        ("same_day_actions",),
+    )
+    wd_vs_vac = resolve_currency(
+        "DOC-A",
+        [Action("Z-WD", "withdraws", D1), Action("A-VAC", "vacates", D1)],
+    )
+    assert (wd_vs_vac.status, wd_vs_vac.by, wd_vs_vac.flags) == (
+        "vacated",
+        "A-VAC",
+        ("same_day_actions",),
+    )
+
+    # Freshness stamp contradiction and undated withdrawal follow the same rules as other verbs.
+    contradicted = resolve_currency(
+        "DOC-A",
+        [Action("DOC-B", "withdraws", D1)],
+        freshness_date=D2,
+    )
+    assert (contradicted.status, contradicted.flags) == (
+        "withdrawn",
+        ("freshness_stamp_contradicted",),
+    )
+    undated = resolve_currency("DOC-A", [Action("DOC-B", "withdraws")])
+    assert (undated.status, undated.flags) == ("withdrawn", ("undated_action",))
+
+    # deciding_edge and deciding_actors treat withdraws as a currency verb.
+    wd_edge = CE("DOC-B", "withdraws", "DOC-A", D1)
+    assert deciding_edge([wd_edge], "DOC-A", "DOC-B") == wd_edge
+    assert deciding_actors(
+        [wd_edge, CE("DOC-C", "supersedes", "DOC-A", D1)], "DOC-A", "DOC-B", D1
+    ) == frozenset({"DOC-B", "DOC-C"})
+
+
 def test_supersession_takes_the_superseding_identitys_date_then_its_own_document_date():
     assert supersession_date(D2, D1) == D2
     assert supersession_date(None, D1) == D1
